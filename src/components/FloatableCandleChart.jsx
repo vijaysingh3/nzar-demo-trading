@@ -112,6 +112,10 @@ function drawPreviewLevel(ctx, x0, x1, yv, lineCol, fillCol, textCol, txt, pillD
 //  - one clean glowing circular entry dot per active trade (no text tags);
 //    tapping a dot toggles its solid TP/SL levels + compact info card,
 //    tapping empty chart space hides them
+//  - the 1S timeframe renders as a sleek continuous area line chart
+//    (silver-blue line + vertical gradient fill) instead of candlesticks
+//  - a pulsing white live-price beat dot rides the gold dashed live price
+//    line on EVERY timeframe (rAF heartbeat loop, ~1.4s per beat)
 export default function FloatableCandleChart({ symbolId, orders = [], autoSelectId = null }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
@@ -127,6 +131,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
   const selectedIdRef = useRef(null);
   const dotsRef = useRef([]); // {id,x,y} per active order, filled during draw
   const selDotRef = useRef(null); // canvas coords of the selected dot
+  const phaseRef = useRef(0); // beat-dot heartbeat phase 0..1 (~1.4s cycle)
 
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [isOff, setIsOff] = useState(false); // show "Live ▸" reset button
@@ -295,22 +300,56 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     ctx.lineTo(plotW, plotH + 0.5);
     ctx.stroke();
 
-    // ---- candles
-    const bw = Math.max(1.5, cw * 0.62);
-    visible.forEach((c, vi) => {
-      const cx = xOf(startIdx + vi);
-      const col = c.c >= c.o ? UP : DOWN;
-      ctx.strokeStyle = col;
-      ctx.fillStyle = col;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(cx, yOf(c.h));
-      ctx.lineTo(cx, yOf(c.l));
-      ctx.stroke();
-      const yo = yOf(c.o);
-      const yc = yOf(c.c);
-      ctx.fillRect(cx - bw / 2, Math.min(yo, yc), bw, Math.max(1, Math.abs(yc - yo)));
-    });
+    // ---- price series: 1S → sleek continuous area line chart (no
+    // candlesticks); 5S / 1M / 5M → classic bullish/bearish candlesticks
+    if (tfRef.current === '1S') {
+      const pts = [];
+      for (let i = startIdx; i <= endIdx; i++) {
+        pts.push([xOf(i), yOf(candles[i].c)]);
+      }
+      if (pts.length >= 2) {
+        // area fill: vertical gradient starting right under the line and
+        // fading cleanly to transparent at the bottom of the plot area
+        let topY = Infinity;
+        pts.forEach(([, py]) => {
+          if (py < topY) topY = py;
+        });
+        const grad = ctx.createLinearGradient(0, topY, 0, plotH);
+        grad.addColorStop(0, 'rgba(100, 149, 237, 0.28)');
+        grad.addColorStop(1, 'rgba(11, 15, 20, 0.0)');
+        ctx.beginPath();
+        pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+        ctx.lineTo(pts[pts.length - 1][0], plotH);
+        ctx.lineTo(pts[0][0], plotH);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+        // crisp light silver-blue line across the visible closes
+        ctx.beginPath();
+        pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+        ctx.strokeStyle = 'rgba(186, 214, 247, 0.92)';
+        ctx.lineWidth = 1.8;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+    } else {
+      const bw = Math.max(1.5, cw * 0.62);
+      visible.forEach((c, vi) => {
+        const cx = xOf(startIdx + vi);
+        const col = c.c >= c.o ? UP : DOWN;
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx, yOf(c.h));
+        ctx.lineTo(cx, yOf(c.l));
+        ctx.stroke();
+        const yo = yOf(c.o);
+        const yc = yOf(c.c);
+        ctx.fillRect(cx - bw / 2, Math.min(yo, yc), bw, Math.max(1, Math.abs(yc - yo)));
+      });
+    }
 
     // ---- real-time translucent TP/SL preview lines (move with live price)
     const tpPY = yOf(liveTp);
@@ -358,6 +397,38 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     ctx.fillStyle = '#0B0F14';
     ctx.textAlign = 'left';
     ctx.fillText(tagTxt, plotW + 8, yCur + 0.5);
+
+    // ---- pulsing live-price beat dot at the live candle's center x,
+    // horizontally aligned with the gold dashed live price line (in 1S it
+    // sits at the live right tip of the area line). Drawn before the
+    // entry dots so active trades always stay on top of it, and never
+    // included in dotsRef hit-testing.
+    {
+      const bx = xOf(lastIdx);
+      if (bx >= PAD_L && bx <= plotW) {
+        const bp = phaseRef.current; // 0..1, one heartbeat every ~1.4s
+        // expanding outer pulse ring: radius 5→14px, alpha 0.45→0
+        ctx.beginPath();
+        ctx.arc(bx, yCur, 5 + 9 * bp, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.45 * (1 - bp)).toFixed(4)})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        // soft static glow halo
+        ctx.beginPath();
+        ctx.arc(bx, yCur, 8, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(219, 234, 254, 0.25)';
+        ctx.fill();
+        // bright solid core with a subtle glow
+        ctx.save();
+        ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
+        ctx.shadowBlur = 6;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(bx, yCur, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
 
     // ---- one clean glowing circular entry dot per active trade (no tags)
     dotsRef.current = [];
@@ -442,6 +513,22 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
   useEffect(() => {
     scheduleDraw();
   }, [size, symbolId, orders, selectedOrderId, tfKey, scheduleDraw]);
+
+  // live beat dot heartbeat — smooth rAF pulse loop (~1.4s per beat) that
+  // redraws every frame; cancelled on unmount and auto-paused by the
+  // browser while the tab is hidden
+  useEffect(() => {
+    let raf = 0;
+    let last = performance.now();
+    const loop = (now) => {
+      phaseRef.current = (phaseRef.current + (now - last) / 1400) % 1;
+      last = now;
+      draw();
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [draw]);
 
   // keep the canvas sized to its wrapper
   useEffect(() => {

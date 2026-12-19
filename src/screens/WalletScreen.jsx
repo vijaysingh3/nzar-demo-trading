@@ -5,6 +5,7 @@ import {
   Banknote,
   Check,
   ChevronRight,
+  Crown,
   Landmark,
   Smartphone,
   TrendingDown,
@@ -39,46 +40,94 @@ function txAmount(tx) {
   return { text: '-\u20B9' + Math.abs(tx.amount).toLocaleString('en-IN'), cls: 'text-bear' };
 }
 
-// ---- dual balance card ----------------------------------------------------
-// allowWithdraw is true ONLY for the Real account — virtual demo funds can
-// never be withdrawn, so the Demo card has a single Deposit button.
-function BalanceCard({ title, accountKey, balance, isActive, allowWithdraw = false, onAction }) {
+// ---- dual balance cards ---------------------------------------------------
+// The Real card wears a premium metallic-gold look (gradient, sheen, glow,
+// Crown) with Deposit + Withdraw. The Demo card stays flat and matte with a
+// VIRTUAL tag and a single Deposit button — virtual funds can never be
+// withdrawn, so the Demo card has no Withdraw action at all.
+function RealBalanceCard({ balance, isActive, onAction }) {
   return (
-    <div
-      className={`mt-3 rounded-2xl border p-4 ${
-        isActive ? 'border-gold/40 bg-elevated' : 'border-cardBorder bg-card'
-      }`}
-    >
-      <div className="flex items-center justify-between">
-        <span className="text-[12px] font-semibold text-t2">{title}</span>
-        {isActive && (
-          <span className="rounded border border-gold/40 bg-gold/10 px-1.5 py-0.5 text-[8px] font-extrabold text-gold">
-            ACTIVE
-          </span>
-        )}
-      </div>
-      <div className="tabular mt-1 text-[26px] font-extrabold leading-tight text-t1">
-        {'\u20B9'}
-        {fmtINR(balance)}
-      </div>
-      <div className="mt-3 flex gap-3">
-        <button
-          onClick={() => onAction('deposit', accountKey)}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-bull py-2.5 text-[13px] font-extrabold text-[#04150D] active:scale-[0.98]"
-        >
-          <ArrowDownToLine size={15} />
-          Deposit
-        </button>
-        {allowWithdraw && (
+    <div className="relative mt-3 overflow-hidden rounded-2xl border border-[#F5B700]/70 bg-gradient-to-br from-[#2A2210] via-[#17140D] to-[#0D1117] p-4 shadow-[0_0_24px_rgba(245,183,0,0.14)]">
+      {/* subtle diagonal light sheen across the metallic face */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'linear-gradient(115deg, rgba(255,255,255,0.07) 0%, rgba(255,255,255,0.0) 34%)'
+        }}
+      />
+      {/* soft golden ambient glow in the top-right corner */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'radial-gradient(circle at 88% 8%, rgba(245,183,0,0.20), rgba(245,183,0,0) 58%)'
+        }}
+      />
+      <div className="relative">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <Crown size={14} className="text-[#F5B700]" />
+            <span className="text-[12px] font-semibold text-[#E5C97B]">
+              Real Account Balance
+            </span>
+          </div>
+          {isActive && (
+            <span className="rounded bg-gradient-to-r from-[#F5B700] to-[#D99B00] px-1.5 py-0.5 text-[8px] font-bold tracking-wide text-[#0B0F14]">
+              ACTIVE
+            </span>
+          )}
+        </div>
+        <div className="tabular mt-1 text-[26px] font-extrabold leading-tight text-white">
+          {'\u20B9'}
+          {fmtINR(balance)}
+        </div>
+        <div className="mt-3 flex gap-3">
           <button
-            onClick={() => onAction('withdraw', accountKey)}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-cardBorder bg-card py-2.5 text-[13px] font-bold text-t1 active:scale-[0.98]"
+            onClick={() => onAction('deposit', 'REAL')}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-[#00D67F] to-[#00B368] py-2.5 text-[13px] font-semibold text-white shadow-[0_4px_14px_rgba(0,200,117,0.28)] active:scale-[0.98]"
+          >
+            <ArrowDownToLine size={15} />
+            Deposit
+          </button>
+          <button
+            onClick={() => onAction('withdraw', 'REAL')}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#F5B700]/45 bg-[#1A160E]/80 py-2.5 text-[13px] font-semibold text-[#F3E6C0] hover:bg-[#241E12] active:scale-[0.98]"
           >
             <ArrowUpFromLine size={15} />
             Withdraw
           </button>
-        )}
+        </div>
       </div>
+    </div>
+  );
+}
+
+function DemoBalanceCard({ balance, isActive, onAction }) {
+  return (
+    <div className="mt-3 rounded-2xl border border-[#1F2937] bg-[#121821] p-4">
+      <div className="flex items-center justify-between">
+        <span className="text-[12px] font-semibold text-[#9CA3AF]">
+          Demo Account Balance
+        </span>
+        <div className="flex items-center gap-1.5">
+          {isActive && <span className="h-1.5 w-1.5 rounded-full bg-[#00C875]" />}
+          <span className="rounded border border-[#2D3748] bg-[#1A222E] px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[#9CA3AF]">
+            VIRTUAL
+          </span>
+        </div>
+      </div>
+      <div className="tabular mt-1 text-[26px] font-extrabold leading-tight text-white">
+        {'\u20B9'}
+        {fmtINR(balance)}
+      </div>
+      <button
+        onClick={() => onAction('deposit', 'DEMO')}
+        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#263244] bg-[#0F151E] py-2.5 text-[13px] font-semibold text-[#00C875] hover:bg-[#16202E] active:scale-[0.98]"
+      >
+        <ArrowDownToLine size={15} />
+        Deposit
+      </button>
     </div>
   );
 }
@@ -118,20 +167,15 @@ export default function WalletScreen() {
       </header>
 
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        {/* card 1 — real account (Deposit + Withdraw) */}
-        <BalanceCard
-          title="Real Account Balance"
-          accountKey="REAL"
+        {/* card 1 — real account (premium metallic gold · Deposit + Withdraw) */}
+        <RealBalanceCard
           balance={accounts.REAL.balance}
           isActive={accountType === 'REAL'}
-          allowWithdraw
           onAction={openSheet}
         />
 
-        {/* card 2 — demo account (virtual funds — Deposit only) */}
-        <BalanceCard
-          title="Demo Account Balance"
-          accountKey="DEMO"
+        {/* card 2 — demo account (flat matte · virtual funds, Deposit only) */}
+        <DemoBalanceCard
           balance={accounts.DEMO.balance}
           isActive={accountType === 'DEMO'}
           onAction={openSheet}
