@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import {
+  DEFAULT_TF,
   PAYOUT,
-  TICK_MS,
-  TICKS_PER_CANDLE,
+  TIMEFRAMES,
   fmt,
   getSnapshot,
   subscribe
@@ -35,16 +35,12 @@ const isOffView = (v) => v.panX !== 0 || Math.abs(v.panY) > 1e-9 || v.zoomY !== 
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
-// Candles carry a tick index, not wall time — derive a plausible clock for
-// the bottom axis: newest candle = now, every older candle one candle
-// interval (TICK_MS × TICKS_PER_CANDLE) further back.
-function candleClock(t, lastT, now) {
-  return now - (lastT - t) * TICK_MS * TICKS_PER_CANDLE;
-}
-
-function fmtClock(ms) {
+// Bottom-axis clock for the active timeframe: candles carry wall-clock
+// bucket-start timestamps — HH:mm:ss on the second timeframes, HH:mm on 1M/5M.
+function fmtClock(ms, withSecs) {
   const d = new Date(ms);
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return withSecs ? `${hm}:${pad2(d.getSeconds())}` : hm;
 }
 
 function rrect(ctx, x, y, w, h, r) {
@@ -99,6 +95,9 @@ function drawPreviewLevel(ctx, x0, x1, yv, lineCol, fillCol, textCol, txt, pillD
 }
 
 // True 2D free-floating canvas candlestick chart.
+//  - compact timeframe selector (1S / 5S / 1M / 5M) at the top-left; candles
+//    come from the market engine bucketed by wall-clock time per timeframe,
+//    so switching is instant and never resets live price or active trades
 //  - viewport state: panX (candle offset, history + future right margin),
 //    panY (vertical price offset in price units), visibleCandles (15–90,
 //    horizontal zoom) and zoomY (vertical scale 0.4–3.0)
@@ -110,8 +109,9 @@ function drawPreviewLevel(ctx, x0, x1, yv, lineCol, fillCol, textCol, txt, pillD
 //  - real-time translucent TP/SL preview lines follow the live price on
 //    every tick (even with no active order), using the same TP_PCT offset
 //    as the Flash Trade engine
-//  - one glowing entry dot per active trade; tapping a dot toggles its
-//    solid TP/SL levels + compact info card, tapping empty chart hides them
+//  - one clean glowing circular entry dot per active trade (no text tags);
+//    tapping a dot toggles its solid TP/SL levels + compact info card,
+//    tapping empty chart space hides them
 export default function FloatableCandleChart({ symbolId, orders = [], autoSelectId = null }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
@@ -131,12 +131,15 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [isOff, setIsOff] = useState(false); // show "Live ▸" reset button
   const [selectedOrderId, setSelectedOrderId] = useState(null);
+  const [tfKey, setTfKey] = useState(DEFAULT_TF); // active timeframe ('5S')
   const [, setFrame] = useState(0); // forces overlay text refresh on each tick
 
+  const tfRef = useRef(tfKey);
   symbolIdRef.current = symbolId;
   ordersRef.current = orders;
   sizeRef.current = size;
   selectedIdRef.current = selectedOrderId;
+  tfRef.current = tfKey;
 
   // A freshly placed trade auto-opens its TP/SL levels immediately.
   useEffect(() => {
@@ -161,18 +164,23 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
 
-    const snap = getSnapshot(symbolIdRef.current);
+    const snap = getSnapshot(symbolIdRef.current, tfRef.current);
+    const tf = TIMEFRAMES[tfRef.current] || TIMEFRAMES[DEFAULT_TF];
+    const tfMs = tf.ms;
     const candles = snap.candles;
     if (candles.length < 2) return;
-    const lastT = candles[candles.length - 1].t;
+    const lastIdx = candles.length - 1;
     const firstT = candles[0].t;
+    const lastT = candles[lastIdx].t;
 
-    // ---- 2D viewport: right edge = newest candle + panX (panX > 0 →
-    // panned left into the future right margin, panX < 0 → back in history)
+    // ---- 2D viewport in candle-INDEX space: right edge = newest index +
+    // panX (panX > 0 → panned left into the future right margin,
+    // panX < 0 → back in history) — index space keeps candle spacing uniform
+    // across timeframes even when wall-clock buckets have gaps
     const view = viewRef.current;
     view.visibleCandles = Math.min(90, Math.max(15, Math.round(view.visibleCandles)));
-    const endT = lastT + view.panX;
-    const endIdx = Math.max(0, Math.min(candles.length - 1, Math.round(endT) - firstT));
+    const endI = lastIdx + view.panX;
+    const endIdx = Math.max(0, Math.min(lastIdx, Math.round(endI)));
     const startIdx = Math.max(0, endIdx - view.visibleCandles + 1);
     const visible = candles.slice(startIdx, endIdx + 1);
     if (!visible.length) return;
@@ -217,7 +225,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     const plotH = H - AXIS_H;
     const yOf = (p) => PAD_T + (1 - (p - yMin) / (yMax - yMin)) * (plotH - PAD_T);
     const cw = (plotW - PAD_L) / view.visibleCandles;
-    const xOf = (t) => plotW - (endT - t) * cw - cw / 2;
+    const xOf = (i) => plotW - (endI - i) * cw - cw / 2;
     scaleRef.current = { yMin, yMax, plotH, cw };
     const dec = snap.sym.decimals;
     const fmtP = (p) => fmt(p, dec);
@@ -254,17 +262,23 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
       }
     }
 
-    // ---- vertical dashed time grid + bottom HH:mm labels
-    const now = Date.now();
-    const stepT = Math.max(1, Math.round(view.visibleCandles / 5));
+    // ---- vertical dashed time grid + bottom clock labels
+    // (HH:mm:ss on 1S/5S, HH:mm on 1M/5M; future-margin buckets extrapolate)
+    const stepN = Math.max(1, Math.round(view.visibleCandles / 5));
     ctx.textAlign = 'center';
     for (
-      let t = Math.ceil((endT - view.visibleCandles + 1) / stepT) * stepT;
-      t <= endT;
-      t += stepT
+      let i = Math.ceil((endI - view.visibleCandles + 1) / stepN) * stepN;
+      i <= endI;
+      i += stepN
     ) {
-      const gx = Math.round(xOf(t)) + 0.5;
+      const gx = Math.round(xOf(i)) + 0.5;
       if (gx < PAD_L + 8 || gx > plotW - 4) continue;
+      const t =
+        i > lastIdx
+          ? lastT + (i - lastIdx) * tfMs
+          : i < 0
+            ? firstT + i * tfMs
+            : candles[i].t;
       ctx.setLineDash([4, 5]);
       ctx.strokeStyle = 'rgba(31,41,55,0.40)';
       ctx.beginPath();
@@ -273,7 +287,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = MUTED;
-      ctx.fillText(fmtClock(candleClock(t, lastT, now)), gx, plotH + AXIS_H / 2);
+      ctx.fillText(fmtClock(t, tf.secs), gx, plotH + AXIS_H / 2);
     }
     ctx.strokeStyle = 'rgba(31,41,55,0.6)';
     ctx.beginPath();
@@ -283,8 +297,8 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
 
     // ---- candles
     const bw = Math.max(1.5, cw * 0.62);
-    visible.forEach((c) => {
-      const cx = xOf(c.t);
+    visible.forEach((c, vi) => {
+      const cx = xOf(startIdx + vi);
       const col = c.c >= c.o ? UP : DOWN;
       ctx.strokeStyle = col;
       ctx.fillStyle = col;
@@ -345,14 +359,23 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     ctx.textAlign = 'left';
     ctx.fillText(tagTxt, plotW + 8, yCur + 0.5);
 
-    // ---- one glowing entry dot per active trade on this symbol
+    // ---- one clean glowing circular entry dot per active trade (no tags)
     dotsRef.current = [];
     selDotRef.current = null;
     ords.forEach((o) => {
       const ey = yOf(o.entry);
-      const oCandle = candles.find((c) => c.t === o.openT);
-      let cx = oCandle ? xOf(oCandle.t) : -1;
-      // trade older than the visible window → pin gracefully at the left edge
+      // entry timestamp → this timeframe's candle bucket
+      const bucket = Math.floor(o.openT / tfMs) * tfMs;
+      let oIdx = -1;
+      for (let i = lastIdx; i >= 0; i--) {
+        if (candles[i].t === bucket) {
+          oIdx = i;
+          break;
+        }
+        if (candles[i].t < bucket) break; // buckets are time-ordered
+      }
+      let cx = oIdx >= 0 ? xOf(oIdx) : -1;
+      // trade older than the visible window / unknown bucket → pin gracefully
       if (cx < PAD_L) cx = PAD_L + 6;
       const col = o.dir === 'CALL' ? UP : DOWN;
       const isSel = !!sel && sel.id === o.id;
@@ -382,24 +405,6 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
       ctx.beginPath();
       ctx.arc(cx, ey, isSel ? 2.2 : 1.8, 0, Math.PI * 2);
       ctx.fill();
-
-      // pill tag next to the dot: • ₹100 Call
-      const txt = `\u2022 \u20B9${o.invested} ${o.dir === 'CALL' ? 'Call' : 'Put'}`;
-      ctx.font = 'bold 10px Inter, system-ui, sans-serif';
-      const pwid = ctx.measureText(txt).width + 12;
-      let px = cx + 10;
-      if (px + pwid > plotW - 2) px = Math.max(PAD_L, cx - 10 - pwid);
-      const py = ey - 22 < 4 ? ey + 10 : ey - 22;
-      ctx.fillStyle = 'rgba(11,15,20,0.88)';
-      rrect(ctx, px, py, pwid, 16, 8);
-      ctx.fill();
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = col;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(txt, px + 6, py + 8.5);
 
       dotsRef.current.push({ id: o.id, x: cx, y: ey });
       if (isSel) selDotRef.current = { x: cx, y: ey };
@@ -436,7 +441,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
   // redraw when anything reactive changes
   useEffect(() => {
     scheduleDraw();
-  }, [size, symbolId, orders, selectedOrderId, scheduleDraw]);
+  }, [size, symbolId, orders, selectedOrderId, tfKey, scheduleDraw]);
 
   // keep the canvas sized to its wrapper
   useEffect(() => {
@@ -470,13 +475,12 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
   // keep panX within [oldest history, future right margin]
   const clampPan = () => {
     const view = viewRef.current;
-    const cs = getSnapshot(symbolIdRef.current).candles;
+    const cs = getSnapshot(symbolIdRef.current, tfRef.current).candles;
     if (!cs.length) return;
-    const lastT = cs[cs.length - 1].t;
-    const firstT = cs[0].t;
+    const lastIdx = cs.length - 1;
     const futureMax = Math.round(view.visibleCandles * 0.8);
-    const end = Math.min(lastT + futureMax, Math.max(firstT + 4, lastT + view.panX));
-    view.panX = end - lastT;
+    const end = Math.min(lastIdx + futureMax, Math.max(4, lastIdx + view.panX));
+    view.panX = end - lastIdx;
   };
 
   const snapToLive = () => {
@@ -485,6 +489,15 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     view.panY = 0;
     view.zoomY = 1;
     setIsOff(false);
+    scheduleDraw();
+  };
+
+  // switch timeframe — the engine already aggregates every timeframe live,
+  // so this only swaps the series; the viewport keeps its position
+  const selectTf = (tf) => {
+    if (tf === tfRef.current) return;
+    tfRef.current = tf;
+    setTfKey(tf);
     scheduleDraw();
   };
 
@@ -587,7 +600,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     if (pointersRef.current.size === 0) dragRef.current = null;
   };
 
-  const snapNow = getSnapshot(symbolId);
+  const snapNow = getSnapshot(symbolId, tfKey);
   const sel = (orders || []).find((o) => o.id === selectedOrderId) || null;
   const pnl = sel ? livePnl(sel, snapNow.price) : 0;
 
@@ -617,6 +630,35 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       />
+
+      {/* compact timeframe selector (top-left) — never reaches the canvas */}
+      <div
+        className="absolute left-2 top-2 z-20 flex gap-1"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {Object.keys(TIMEFRAMES).map((k) => {
+          const active = k === tfKey;
+          return (
+            <button
+              key={k}
+              onClick={() => selectTf(k)}
+              className={`rounded-md border px-2.5 py-1 text-xs font-medium active:scale-95 ${
+                active ? 'text-gold' : 'text-[#9CA3AF]'
+              }`}
+              style={
+                active
+                  ? { borderColor: '#F5B700', background: 'rgba(245, 183, 0, 0.14)' }
+                  : { borderColor: '#1F2937', background: '#1A222E' }
+              }
+            >
+              {k}
+            </button>
+          );
+        })}
+      </div>
+
       {sel && (
         <div
           className="pointer-events-none absolute z-10 w-[156px] rounded-xl border border-cardBorder bg-[#0B0F14]/95 px-2.5 py-2 text-[9.5px] leading-[1.55] shadow-lg anim-in"
@@ -647,9 +689,6 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
           <ChevronRight size={12} />
         </button>
       )}
-      <div className="pointer-events-none absolute left-2 top-2 text-[9px] text-t3">
-        2D drag · pinch/scroll to zoom · drag price axis to stretch
-      </div>
     </div>
   );
 }
