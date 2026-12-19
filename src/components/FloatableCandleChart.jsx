@@ -6,6 +6,8 @@ import {
   TIMEFRAMES,
   fmt,
   getSnapshot,
+  isCryptoSymbol,
+  setActiveStream,
   subscribe
 } from '../data/marketDataSource.js';
 import { livePnl, TP_PCT } from '../context/NzarContext.jsx';
@@ -173,7 +175,8 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     const tf = TIMEFRAMES[tfRef.current] || TIMEFRAMES[DEFAULT_TF];
     const tfMs = tf.ms;
     const candles = snap.candles;
-    if (candles.length < 2) return;
+    // crypto with no real data yet (loading / offline) → nothing to draw
+    if (candles.length < 2 || snap.price == null) return;
     const lastIdx = candles.length - 1;
     const firstT = candles[0].t;
     const lastT = candles[lastIdx].t;
@@ -516,12 +519,16 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
 
   // live beat dot heartbeat — smooth rAF pulse loop (~1.4s per beat) that
   // redraws every frame; cancelled on unmount and auto-paused by the
-  // browser while the tab is hidden
+  // browser while the tab is hidden. The phase advances ONLY while the
+  // feed is live, so a frozen offline crypto chart keeps its beat dot
+  // cleanly paused on the last real candle (gold always pulses).
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
     const loop = (now) => {
-      phaseRef.current = (phaseRef.current + (now - last) / 1400) % 1;
+      if (getSnapshot(symbolIdRef.current, tfRef.current).isLive) {
+        phaseRef.current = (phaseRef.current + (now - last) / 1400) % 1;
+      }
       last = now;
       draw();
       raf = requestAnimationFrame(loop);
@@ -587,6 +594,12 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     setTfKey(tf);
     scheduleDraw();
   };
+
+  // sync the active chart stream — crypto gets a dynamic @aggTrade feed on
+  // the shared Binance socket; gold needs no stream (local SIM ticks)
+  useEffect(() => {
+    setActiveStream(symbolId, tfKey);
+  }, [symbolId, tfKey]);
 
   const onPointerDown = (e) => {
     try {
@@ -689,7 +702,8 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
 
   const snapNow = getSnapshot(symbolId, tfKey);
   const sel = (orders || []).find((o) => o.id === selectedOrderId) || null;
-  const pnl = sel ? livePnl(sel, snapNow.price) : 0;
+  // offline crypto → fall back to entry so the floating card never shows NaN
+  const pnl = sel ? livePnl(sel, snapNow.price != null ? snapNow.price : sel.entry) : 0;
 
   // position the floating info card near the selected dot
   const cardW = 156;
@@ -745,6 +759,34 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
           );
         })}
       </div>
+
+      {/* crypto-only overlays: top-right feed badge when not LIVE */}
+      {isCryptoSymbol(symbolId) && snapNow.feedStatus !== 'LIVE' && (
+        <div
+          className={`absolute right-2 top-2 z-20 rounded-full border px-2.5 py-1 text-[9.5px] font-extrabold ${
+            snapNow.feedStatus === 'OFFLINE'
+              ? 'border-bear/50 bg-bear/15 text-bear'
+              : 'border-gold/40 bg-gold/10 text-gold'
+          }`}
+        >
+          {snapNow.feedStatus === 'OFFLINE'
+            ? 'Offline · Frozen'
+            : snapNow.feedStatus === 'CONNECTING'
+              ? 'Connecting...'
+              : 'Reconnecting...'}
+        </div>
+      )}
+
+      {/* crypto-only: empty buffer → non-blocking centered message */}
+      {isCryptoSymbol(symbolId) && snapNow.candles.length < 2 && (
+        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
+          <span className="rounded-xl border border-cardBorder bg-[#0B0F14]/90 px-3.5 py-2.5 text-[11.5px] font-semibold text-t3">
+            {snapNow.feedStatus === 'OFFLINE'
+              ? 'Please connect with internet'
+              : 'Loading live Binance candles...'}
+          </span>
+        </div>
+      )}
 
       {sel && (
         <div

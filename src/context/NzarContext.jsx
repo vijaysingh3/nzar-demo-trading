@@ -7,7 +7,15 @@ import React, {
   useRef,
   useState
 } from 'react';
-import { PAYOUT, getCandleT, getPrice, getSymbol, subscribe } from '../data/marketDataSource.js';
+import {
+  PAYOUT,
+  getCandleT,
+  getPrice,
+  getSymbol,
+  isSymbolTradable,
+  subscribe,
+  subscribeStatus
+} from '../data/marketDataSource.js';
 
 // ----------------------------------------------------------------------------
 // Nzar — global app context (dual account)
@@ -106,10 +114,12 @@ export function NzarProvider({ children }) {
   const [activeTab, setActiveTab] = useState('trade');
   const [tick, setTick] = useState(0);
   const [toast, setToast] = useState(null);
+  const [binanceStatus, setBinanceStatus] = useState('CONNECTING');
 
   const accountsRef = useRef(accounts);
   const accountTypeRef = useRef(accountType);
   const toastTimer = useRef(null);
+  const offlineToastShownRef = useRef(false); // offline toast fires only once
   accountsRef.current = accounts;
   accountTypeRef.current = accountType;
 
@@ -141,6 +151,26 @@ export function NzarProvider({ children }) {
     }
   }, [accounts, accountType, favorites, selectedSymbol]);
 
+  // Binance transport status → offline toast (once per outage) + context.
+  useEffect(() => {
+    const unsub = subscribeStatus((st) => {
+      setBinanceStatus(st);
+      // browser UI bar: red while offline (visual clarity), normal dark otherwise
+      try {
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', st === 'OFFLINE' ? '#FF3B5C' : '#0B0F14');
+      } catch {
+        // DOM unavailable — ignore
+      }
+      if (st === 'OFFLINE' && !offlineToastShownRef.current) {
+        offlineToastShownRef.current = true;
+        pushToast('Please connect with internet', 'warn');
+      }
+      if (st === 'LIVE') offlineToastShownRef.current = false;
+    });
+    return unsub;
+  }, [pushToast]);
+
   // Market engine + auto TP/SL watcher. Runs on every live tick and settles
   // ACTIVE orders of BOTH accounts (prices move globally); toasts fire only
   // for trades that belong to the ACTIVE account.
@@ -163,7 +193,11 @@ export function NzarProvider({ children }) {
         const txs = [];
         const orders = acct.orders.map((o) => {
           if (o.status !== 'ACTIVE') return o;
+          // stale-price settlement guard — frozen crypto orders must never
+          // falsely settle while offline (gold is always tradable)
+          if (!isSymbolTradable(o.symbolId)) return o;
           const price = getPrice(o.symbolId);
+          if (price == null) return o;
           let hit = null;
           if (o.dir === 'CALL') {
             if (price >= o.tp) hit = { status: 'TP_HIT', close: o.tp };
@@ -230,6 +264,11 @@ export function NzarProvider({ children }) {
           `Insufficient ${key === 'DEMO' ? 'demo' : 'real'} balance — top up from Wallet`,
           'warn'
         );
+        return null;
+      }
+      // stale-price order guard — no crypto trade while feed is frozen/offline
+      if (!isSymbolTradable(symbolId) || getPrice(symbolId) == null) {
+        pushToast('Please connect with internet', 'warn');
         return null;
       }
       const price = getPrice(symbolId);
@@ -422,6 +461,8 @@ export function NzarProvider({ children }) {
     activeTab,
     tick,
     toast,
+    binanceStatus,
+    isSymbolTradable,
     stats,
     setActiveTab,
     selectSymbol: setSelectedSymbol,
