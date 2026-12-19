@@ -1,30 +1,43 @@
 // ---------------------------------------------------------------------------
-// Nzar — demo market data engine
+// Nzar — hybrid market data engine (SIM Gold + live Binance crypto)
 // ---------------------------------------------------------------------------
-// Simulated live price feed (random walk). The rest of the app ONLY talks to
-// this module through the exported API below, so it can later be swapped for
-// a real feed (e.g. a Binance WebSocket adapter) without touching any screen:
+// Dual-Track Hybrid Engine:
+//   XAUUSD   → local simulated random walk (900 ms ticks), runs uninterrupted
+//              online or offline (source: 'SIM').
+//   8 crypto → LIVE Binance Spot public market data (keyless endpoints):
+//              REST  https://data-api.binance.vision        (history + 24h tickers)
+//              WS    wss://data-stream.binance.vision:443/stream (miniTicker + aggTrade)
+//              ZERO fake fallback: price stays null and candles stay empty
+//              until REAL data arrives; on disconnect everything freezes at
+//              the last real tick (no synthetic prices, ever).
 //
-//   SYMBOLS               static symbol catalogue
+// The rest of the app ONLY talks to this module through the exported API:
+//
+//   SYMBOLS               static symbol catalogue (crypto prices start null)
 //   PAYOUT                profit fraction credited on TP hit (0.85 -> +85%)
 //   TIMEFRAMES            selectable chart timeframes: 1S / 5S / 1M / 5M
 //   DEFAULT_TF            timeframe used when none is requested ('5S')
-//   subscribe(fn)         fn(seq) fires on every tick (every 900 ms)
-//   getSnapshot(id, tf)   { sym, price, candles, changePct, lastT } — the
-//                         candle series of the requested timeframe
+//   subscribe(fn)         fn(seq) fires on every tick (gold 900 ms + live crypto)
+//   getSnapshot(id, tf)   { sym, price, candles, changePct, lastT, isLive, feedStatus }
 //   getSymbol(id)         symbol catalogue entry
-//   getPrice(id)          latest price
+//   getPrice(id)          latest price (null until real crypto data arrives)
 //   getCandleT(id)        wall-clock ms (bucket start) of the newest candle
-//   fmt(price, dec)       fixed-decimal price formatter
+//   fmt(price, dec)       fixed-decimal price formatter ('—' when null/invalid)
+//   ensureHistory(id, tf, force)   fetch real Binance klines into a tf buffer
+//   setActiveStream(id, tf)        dynamic @aggTrade subscribe for the Trade chart
+//   subscribeStatus(fn)   transport status changes: CONNECTING|LIVE|RECONNECTING|OFFLINE
+//   getFeedStatus(id)     per-symbol feed status ('SIM' | 'CONNECTING' | 'LIVE' | ...)
+//   isCryptoSymbol(id)    true for the 8 Binance-fed pairs
+//   isSymbolTradable(id)  gold always; crypto only when LIVE + fresh (<15 s)
 //
 // Candle buckets are wall-clock aligned (t = bucket start in ms) for every
-// timeframe. The live price random-walks every TICK_MS exactly as before and
-// every initialized timeframe series folds that SAME price stream into its
-// own buckets, so switching timeframes never resets the live price, active
+// timeframe. Gold's live price random-walks every TICK_MS exactly as before;
+// every live crypto trade/mini-tick is folded into the same wall-clock
+// buckets, so switching timeframes never resets the live price, active
 // trades or their entry timestamps (order openT is the entry bucket in ms).
 // ---------------------------------------------------------------------------
 
-export const TICK_MS = 900; // one price tick every 900 ms
+export const TICK_MS = 900; // one gold tick every 900 ms
 export const TICKS_PER_CANDLE = 6; // legacy base candle span (6 ticks ~5.4 s)
 export const PAYOUT = 0.85; // +85% profit when TP is hit
 
@@ -37,7 +50,7 @@ export const TIMEFRAMES = {
 };
 export const DEFAULT_TF = '5S';
 
-const HISTORY = 120; // candles generated when a timeframe is first used
+const HISTORY = 120; // candles generated when a gold timeframe is first used
 const MAX_CANDLES = 420; // rolling window kept per timeframe
 // Volatility reference: the legacy ~5.4 s base candle. A timeframe's
 // per-candle volatility scales with sqrt(duration / base), so 5S looks
@@ -46,16 +59,24 @@ const MAX_CANDLES = 420; // rolling window kept per timeframe
 const BASE_CANDLE_MS = TICK_MS * TICKS_PER_CANDLE;
 
 export const SYMBOLS = [
-  { id: 'XAUUSD',   label: 'XAU/USD',   name: 'Gold',      cat: 'metals', price: 2384.40, decimals: 2, vol: 0.00042 },
-  { id: 'BTCUSDT',  label: 'BTC/USDT',  name: 'Bitcoin',  cat: 'crypto', price: 96420.00, decimals: 2, vol: 0.00050 },
-  { id: 'ETHUSDT',  label: 'ETH/USDT',  name: 'Ethereum', cat: 'crypto', price: 334.50,  decimals: 2, vol: 0.00060 },
-  { id: 'SOLUSDT',  label: 'SOL/USDT',  name: 'Solana',   cat: 'crypto', price: 214.80,   decimals: 2, vol: 0.00080 },
-  { id: 'BNBUSDT',  label: 'BNB/USDT',  name: 'BNB',      cat: 'crypto', price: 695.40,   decimals: 2, vol: 0.00055 },
-  { id: 'XRPUSDT',  label: 'XRP/USDT',  name: 'XRP',      cat: 'crypto', price: 2.4200,   decimals: 4, vol: 0.00085 },
-  { id: 'DOGEUSDT', label: 'DOGE/USDT', name: 'Dogecoin', cat: 'crypto', price: 0.3850,   decimals: 4, vol: 0.00095 },
-  { id: 'ADAUSDT',  label: 'ADA/USDT',  name: 'Cardano',  cat: 'crypto', price: 0.9640,   decimals: 4, vol: 0.00085 },
-  { id: 'AVAXUSDT', label: 'AVAX/USDT', name: 'Avalanche',cat: 'crypto', price: 42.75,    decimals: 2, vol: 0.00080 }
+  { id: 'XAUUSD',   label: 'XAU/USD',   name: 'Gold',      cat: 'metals', price: 2384.40, decimals: 2, vol: 0.00042, source: 'SIM' },
+  { id: 'BTCUSDT',  label: 'BTC/USDT',  name: 'Bitcoin',  cat: 'crypto', price: null,     decimals: 2, vol: 0.00050, source: 'BINANCE' },
+  { id: 'ETHUSDT',  label: 'ETH/USDT',  name: 'Ethereum', cat: 'crypto', price: null,     decimals: 2, vol: 0.00060, source: 'BINANCE' },
+  { id: 'SOLUSDT',  label: 'SOL/USDT',  name: 'Solana',   cat: 'crypto', price: null,     decimals: 2, vol: 0.00080, source: 'BINANCE' },
+  { id: 'BNBUSDT',  label: 'BNB/USDT',  name: 'BNB',      cat: 'crypto', price: null,     decimals: 2, vol: 0.00055, source: 'BINANCE' },
+  { id: 'XRPUSDT',  label: 'XRP/USDT',  name: 'XRP',      cat: 'crypto', price: null,     decimals: 4, vol: 0.00085, source: 'BINANCE' },
+  { id: 'DOGEUSDT', label: 'DOGE/USDT', name: 'Dogecoin', cat: 'crypto', price: null,     decimals: 4, vol: 0.00095, source: 'BINANCE' },
+  { id: 'ADAUSDT',  label: 'ADA/USDT',  name: 'Cardano',  cat: 'crypto', price: null,     decimals: 4, vol: 0.00085, source: 'BINANCE' },
+  { id: 'AVAXUSDT', label: 'AVAX/USDT', name: 'Avalanche',cat: 'crypto', price: null,     decimals: 2, vol: 0.00080, source: 'BINANCE' }
 ];
+
+// ---- Binance public (keyless, market-data-only) endpoints -----------------
+const REST_BASE = 'https://data-api.binance.vision';
+const WS_URL = 'wss://data-stream.binance.vision:443/stream';
+// combined stream names: one miniTicker per crypto pair (live Markets prices)
+const MINI_STREAMS = SYMBOLS.filter((s) => s.cat === 'crypto')
+  .map((s) => s.id.toLowerCase() + '@miniTicker')
+  .join('/');
 
 const byId = new Map(SYMBOLS.map((s) => [s.id, s]));
 const state = new Map();
@@ -63,6 +84,92 @@ const listeners = new Set();
 let timer = null;
 let seq = 0;
 
+export function isCryptoSymbol(id) {
+  const s = byId.get(id);
+  return !!s && s.cat === 'crypto';
+}
+
+// ---- Binance transport status ---------------------------------------------
+// 'CONNECTING' → 'LIVE' → ('RECONNECTING' x3 fast retries) → 'OFFLINE'
+// OFFLINE keeps a quiet 15 s background retry + window 'online' +
+// document 'visibilitychange' auto-resume listeners.
+let wsStatus = 'CONNECTING';
+const statusListeners = new Set();
+let ws = null;
+let msgId = 1;
+let fastRetries = 0;
+let lastMsgAt = 0;
+let reconnectTimer = null;
+let offlineRetryTimer = null;
+let watchdogTimer = null;
+let activeAggSymbol = null; // e.g. 'btcusdt@aggTrade' for the Trade chart
+const historyFailAt = new Map(); // 'SYMBOL:TF' -> last failure ts (5 s cooldown)
+const inflight = new Map(); // 'SYMBOL:TF' -> AbortController (8 s timeout)
+
+function setStatus(next) {
+  if (wsStatus === next) return;
+  wsStatus = next;
+  statusListeners.forEach((fn) => {
+    try {
+      fn(next);
+    } catch {
+      // one bad status listener must never kill the engine
+    }
+  });
+}
+
+export function subscribeStatus(fn) {
+  statusListeners.add(fn);
+  try {
+    fn(wsStatus);
+  } catch {
+    // ignore synchronous listener errors
+  }
+  return () => statusListeners.delete(fn);
+}
+
+// Per-symbol feed status for the UI ('SIM' gold | crypto transport/data).
+export function getFeedStatus(id) {
+  if (!isCryptoSymbol(id)) return 'SIM';
+  if (wsStatus !== 'LIVE') return wsStatus;
+  const s = state.get(id);
+  const fresh = !!s && s.price != null && Date.now() - (s.lastUpdateAt || 0) < 15000;
+  return fresh ? 'LIVE' : 'CONNECTING';
+}
+
+// Gold is always tradable; crypto only while genuinely live and fresh.
+export function isSymbolTradable(id) {
+  if (!isCryptoSymbol(id)) return true;
+  const s = state.get(id);
+  return wsStatus === 'LIVE' && !!s && s.price != null && Date.now() - (s.lastUpdateAt || 0) < 15000;
+}
+
+// ---- notify helpers --------------------------------------------------------
+function notify() {
+  seq += 1;
+  for (const fn of listeners) {
+    try {
+      fn(seq);
+    } catch {
+      // one bad listener must never kill the engine
+    }
+  }
+}
+
+// Crypto ticks (aggTrade bursts) can arrive many times per second — fold the
+// price into the buffers immediately, but throttle listener notification so
+// React overlays refresh at a sane rate (the canvas redraws every rAF anyway).
+let notifyScheduled = false;
+function scheduleNotify() {
+  if (notifyScheduled) return;
+  notifyScheduled = true;
+  setTimeout(() => {
+    notifyScheduled = false;
+    notify();
+  }, 150);
+}
+
+// ---- gold: simulated random walk (unchanged behaviour) --------------------
 // Synthetic history for one timeframe of one symbol, ending at the current
 // live price. Mirrors the original seedCandles walk (backwards from price,
 // then reversed) with timeframe-scaled volatility and wall-clock buckets.
@@ -94,46 +201,87 @@ function seedTf(sym, tfKey) {
 function ensure(sym) {
   let s = state.get(sym.id);
   if (!s) {
-    s = { price: sym.price, tf: {} };
-    s.tf[DEFAULT_TF] = seedTf(sym, DEFAULT_TF);
+    // crypto starts with NO price and NO candles — only real Binance data
+    // ever fills them (zero fake fallback)
+    const sim = sym.cat !== 'crypto';
+    s = { price: sim ? sym.price : null, changePct: null, lastUpdateAt: 0, tf: {} };
+    if (sim) s.tf[DEFAULT_TF] = seedTf(sym, DEFAULT_TF);
     state.set(sym.id, s);
   }
   return s;
 }
 
-// Candle series of a symbol/timeframe — seeded on first use, then kept live.
+// Candle series of a symbol/timeframe — gold seeds on first use; crypto
+// starts empty and triggers a real Binance klines fetch (ensureHistory).
 function seriesFor(sym, tfKey) {
   const s = ensure(sym);
   const key = TIMEFRAMES[tfKey] ? tfKey : DEFAULT_TF;
-  if (!s.tf[key]) s.tf[key] = seedTf(sym, key);
+  if (!s.tf[key]) {
+    if (sym.cat === 'crypto') {
+      s.tf[key] = []; // empty until real Binance candles arrive
+      ensureHistory(sym.id, key);
+    } else {
+      s.tf[key] = seedTf(sym, key);
+    }
+  }
   return s.tf[key];
 }
 
+// fold a REAL price into every initialized timeframe buffer of one symbol
+function foldPrice(sym, price, ts) {
+  const s = ensure(sym);
+  s.price = price;
+  s.lastUpdateAt = Date.now();
+  for (const key in s.tf) {
+    const tf = TIMEFRAMES[key];
+    const arr = s.tf[key];
+    if (!arr || !arr.length) continue; // history not loaded yet — no fake buckets
+    const bucket = Math.floor(ts / tf.ms) * tf.ms;
+    const last = arr[arr.length - 1];
+    if (last.t === bucket) {
+      last.c = price;
+      if (price > last.h) last.h = price;
+      if (price < last.l) last.l = price;
+    } else if (bucket > last.t) {
+      // gap buckets are NOT synthetically filled — the new real candle opens
+      // at the last real close so continuity is preserved without fake data
+      arr.push({
+        t: bucket,
+        o: last.c,
+        c: price,
+        h: Math.max(last.c, price),
+        l: Math.min(last.c, price)
+      });
+      if (arr.length > MAX_CANDLES) arr.shift();
+    }
+  }
+}
+
+// gold tick — the existing 900 ms random walk, now scoped to XAUUSD only
 function tick() {
   seq += 1;
   const now = Date.now();
-  for (const sym of SYMBOLS) {
-    const s = ensure(sym);
-    let price = s.price + (Math.random() - 0.5) * 2 * sym.vol * s.price;
-    if (Math.random() < 0.06) {
-      // occasional volatility spike so the tape feels alive
-      price += (Math.random() - 0.5) * 2 * sym.vol * 5 * s.price;
-    }
-    s.price = price;
-    // fold the SAME live price into every initialized timeframe bucket
-    for (const key in s.tf) {
-      const tf = TIMEFRAMES[key];
-      const arr = s.tf[key];
-      const bucket = Math.floor(now / tf.ms) * tf.ms;
-      const last = arr[arr.length - 1];
-      if (last.t === bucket) {
-        last.c = price;
-        if (price > last.h) last.h = price;
-        if (price < last.l) last.l = price;
-      } else if (bucket > last.t) {
-        arr.push({ t: bucket, o: price, c: price, h: price, l: price });
-        if (arr.length > MAX_CANDLES) arr.shift();
-      }
+  const sym = byId.get('XAUUSD');
+  const s = ensure(sym);
+  let price = s.price + (Math.random() - 0.5) * 2 * sym.vol * s.price;
+  if (Math.random() < 0.06) {
+    // occasional volatility spike so the tape feels alive
+    price += (Math.random() - 0.5) * 2 * sym.vol * 5 * s.price;
+  }
+  s.price = price;
+  // fold the SAME live price into every initialized timeframe bucket
+  for (const key in s.tf) {
+    const tf = TIMEFRAMES[key];
+    const arr = s.tf[key];
+    const bucket = Math.floor(now / tf.ms) * tf.ms;
+    const last = arr[arr.length - 1];
+    if (last.t === bucket) {
+      last.c = price;
+      if (price > last.h) last.h = price;
+      if (price < last.l) last.l = price;
+    } else if (bucket > last.t) {
+      arr.push({ t: bucket, o: price, c: price, h: price, l: price });
+      if (arr.length > MAX_CANDLES) arr.shift();
     }
   }
   for (const fn of listeners) {
@@ -145,17 +293,348 @@ function tick() {
   }
 }
 
+// ---- crypto: Binance REST history + batch 24h tickers ---------------------
+const TF_KLINES = {
+  '1S': { interval: '1s', limit: 120, aggregate: false },
+  '5S': { interval: '1s', limit: 600, aggregate: true }, // no native 5s on Binance
+  '1M': { interval: '1m', limit: 120, aggregate: false },
+  '5M': { interval: '5m', limit: 120, aggregate: false }
+};
+
+// Fetch real Binance klines into the (symbol, tf) buffer. AbortController
+// caps each request at 8 s; a failed (symbol, tf) cools down for 5 s so
+// rapid timeframe/symbol switching can never spin into a retry loop.
+export async function ensureHistory(symbolId, tfKey = DEFAULT_TF, force = false) {
+  const sym = byId.get(symbolId);
+  if (!sym || sym.cat !== 'crypto') return;
+  const key = TIMEFRAMES[tfKey] ? tfKey : DEFAULT_TF;
+  const s = ensure(sym);
+  if (!force && s.tf[key] && s.tf[key].length) return;
+  const ck = symbolId + ':' + key;
+  if (inflight.has(ck)) return; // already loading
+  if (!force && Date.now() - (historyFailAt.get(ck) || 0) < 5000) return;
+
+  const cfg = TF_KLINES[key];
+  const ac = new AbortController();
+  inflight.set(ck, ac);
+  const timeout = setTimeout(() => ac.abort(), 8000);
+  try {
+    const res = await fetch(
+      `${REST_BASE}/api/v3/klines?symbol=${symbolId}&interval=${cfg.interval}&limit=${cfg.limit}`,
+      { signal: ac.signal }
+    );
+    if (!res.ok) throw new Error('klines ' + res.status);
+    const raw = await res.json();
+    let candles = raw.map((k) => ({
+      t: k[0],
+      o: +k[1],
+      h: +k[2],
+      l: +k[3],
+      c: +k[4]
+    }));
+    if (cfg.aggregate) {
+      // deterministic 1s → 5s OHLC buckets on wall-clock 5 s boundaries
+      const buckets = new Map();
+      for (const c of candles) {
+        const bt = Math.floor(c.t / 5000) * 5000;
+        const b = buckets.get(bt);
+        if (!b) buckets.set(bt, { t: bt, o: c.o, h: c.h, l: c.l, c: c.c });
+        else {
+          b.c = c.c;
+          if (c.h > b.h) b.h = c.h;
+          if (c.l < b.l) b.l = c.l;
+        }
+      }
+      candles = [...buckets.values()].sort((a, b) => a.t - b.t).slice(-HISTORY);
+    }
+    // merge: live-folded candles (fresher closes) win over history on the
+    // same bucket; brand-new live buckets are kept after the REST window
+    const cur = s.tf[key] || [];
+    const map = new Map(candles.map((c) => [c.t, c]));
+    cur.forEach((c) => map.set(c.t, c));
+    s.tf[key] = [...map.values()].sort((a, b) => a.t - b.t).slice(-MAX_CANDLES);
+    if (s.price == null && s.tf[key].length) {
+      s.price = s.tf[key][s.tf[key].length - 1].c;
+      s.lastUpdateAt = Date.now();
+    }
+    notify();
+  } catch {
+    historyFailAt.set(ck, Date.now()); // 5 s cooldown before retrying
+  } finally {
+    clearTimeout(timeout);
+    inflight.delete(ck);
+  }
+}
+
+// One batched call for 24h price + % change of all 8 crypto pairs.
+async function fetchBatchTickers() {
+  try {
+    const q = encodeURIComponent(
+      JSON.stringify(SYMBOLS.filter((s) => s.cat === 'crypto').map((s) => s.id))
+    );
+    const res = await fetch(`${REST_BASE}/api/v3/ticker/24hr?symbols=${q}`);
+    if (!res.ok) return;
+    const arr = await res.json();
+    const now = Date.now();
+    arr.forEach((t) => {
+      const sym = byId.get(t.symbol);
+      if (!sym || sym.cat !== 'crypto') return;
+      const s = ensure(sym);
+      const stale = now - (s.lastUpdateAt || 0) > 15000;
+      if (s.price == null || stale) {
+        const p = parseFloat(t.lastPrice);
+        if (isFinite(p) && p > 0) {
+          s.price = p;
+          s.lastUpdateAt = now;
+        }
+      }
+      const pct = parseFloat(t.priceChangePercent);
+      if (isFinite(pct)) s.changePct = pct;
+    });
+    notify();
+  } catch {
+    // offline / blocked — WS reconnect path will retry the batch too
+  }
+}
+
+// ---- crypto: single combined WebSocket -------------------------------------
+function onMiniTicker(d) {
+  const sym = byId.get(d.s);
+  if (!sym || sym.cat !== 'crypto') return;
+  const price = parseFloat(d.c);
+  if (!isFinite(price) || price <= 0) return;
+  foldPrice(sym, price, Date.now());
+  const open = parseFloat(d.o);
+  if (isFinite(open) && open > 0) {
+    ensure(sym).changePct = ((price - open) / open) * 100;
+  }
+  scheduleNotify();
+}
+
+function onAggTrade(d) {
+  const sym = byId.get(d.s);
+  if (!sym || sym.cat !== 'crypto') return;
+  const price = parseFloat(d.p);
+  if (!isFinite(price) || price <= 0) return;
+  foldPrice(sym, price, d.T || Date.now());
+  scheduleNotify();
+}
+
+function startWatchdog() {
+  stopWatchdog();
+  // 12 s stale-tick watchdog: zero WS messages while connected → the socket
+  // is silently dead (common on mobile) → force close to trigger reconnect
+  watchdogTimer = setInterval(() => {
+    if (wsStatus === 'LIVE' && Date.now() - lastMsgAt > 12000 && ws) {
+      try {
+        ws.close();
+      } catch {
+        // already closing — onclose will fire anyway
+      }
+    }
+  }, 3000);
+}
+
+function stopWatchdog() {
+  if (watchdogTimer) {
+    clearInterval(watchdogTimer);
+    watchdogTimer = null;
+  }
+}
+
+function clearRetryTimers() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (offlineRetryTimer) {
+    clearTimeout(offlineRetryTimer);
+    offlineRetryTimer = null;
+  }
+}
+
+function connectWS() {
+  if (typeof WebSocket === 'undefined') {
+    setStatus('OFFLINE');
+    scheduleOfflineRetry();
+    return;
+  }
+  clearRetryTimers();
+  setStatus(fastRetries > 0 ? 'RECONNECTING' : 'CONNECTING');
+  let sock;
+  try {
+    sock = new WebSocket(WS_URL);
+  } catch {
+    onSocketDie();
+    return;
+  }
+  ws = sock;
+  sock.onopen = () => {
+    if (ws !== sock) return;
+    fastRetries = 0;
+    lastMsgAt = Date.now();
+    setStatus('LIVE');
+    const params = MINI_STREAMS.split('/');
+    if (activeAggSymbol) params.push(activeAggSymbol);
+    try {
+      sock.send(JSON.stringify({ method: 'SUBSCRIBE', params, id: msgId++ }));
+    } catch {
+      // send on a closing socket — onclose handles the retry
+    }
+    startWatchdog();
+    // refresh tickers + backfill missed candles on every (re)connect
+    fetchBatchTickers();
+    backfillAll();
+  };
+  sock.onmessage = (ev) => {
+    if (ws !== sock) return;
+    lastMsgAt = Date.now();
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch {
+      return; // non-JSON frame — ignore
+    }
+    const d = msg && msg.data;
+    if (!d || typeof d !== 'object') return; // subscribe confirmations etc.
+    if (d.e === '24hrMiniTicker') onMiniTicker(d);
+    else if (d.e === 'aggTrade') onAggTrade(d);
+  };
+  sock.onclose = () => {
+    if (ws !== sock) return;
+    ws = null;
+    stopWatchdog();
+    onSocketDie();
+  };
+  sock.onerror = () => {
+    // onclose always follows onerror — reconnect handled there
+  };
+}
+
+function onSocketDie() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    goOffline();
+    return;
+  }
+  if (fastRetries < 3) {
+    setStatus('RECONNECTING');
+    const delay = [2000, 4000, 8000][fastRetries];
+    fastRetries += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectWS();
+    }, delay);
+  } else {
+    goOffline();
+  }
+}
+
+function goOffline() {
+  // ZERO fake fallback: crypto pairs stay frozen at their last real candle
+  // and last real price until the connection genuinely returns
+  setStatus('OFFLINE');
+  scheduleOfflineRetry();
+}
+
+function scheduleOfflineRetry() {
+  if (offlineRetryTimer) return;
+  offlineRetryTimer = setTimeout(() => {
+    offlineRetryTimer = null;
+    if (wsStatus === 'OFFLINE') {
+      fastRetries = 0;
+      fetchBatchTickers();
+      connectWS();
+    }
+  }, 15000);
+}
+
+// backfill every initialized crypto buffer with fresh REST klines (seamless
+// gap fill after a reconnect — no page reload needed)
+function backfillAll() {
+  state.forEach((s, id) => {
+    for (const key in s.tf) {
+      if (s.tf[key] && s.tf[key].length) ensureHistory(id, key, true);
+    }
+  });
+}
+
+// Dynamic per-chart stream: the Trade chart's active crypto symbol gets its
+// own @aggTrade subscription on the SAME open socket (1S line + beat dot +
+// TP/SL preview all move on every real trade tick).
+export function setActiveStream(symbolId, tfKey = DEFAULT_TF) {
+  const key = TIMEFRAMES[tfKey] ? tfKey : DEFAULT_TF;
+  const want = isCryptoSymbol(symbolId) ? symbolId.toLowerCase() + '@aggTrade' : null;
+  if (want !== activeAggSymbol) {
+    if (ws && ws.readyState === 1) {
+      try {
+        if (activeAggSymbol) {
+          ws.send(JSON.stringify({ method: 'UNSUBSCRIBE', params: [activeAggSymbol], id: msgId++ }));
+        }
+        if (want) {
+          ws.send(JSON.stringify({ method: 'SUBSCRIBE', params: [want], id: msgId++ }));
+        }
+      } catch {
+        // socket closing — the new stream is re-subscribed on next open
+      }
+    }
+    activeAggSymbol = want;
+  }
+  if (isCryptoSymbol(symbolId)) ensureHistory(symbolId, key);
+}
+
+// ---- engine lifecycle ------------------------------------------------------
+let engineStarted = false;
+
+function startEngine() {
+  if (engineStarted) return;
+  engineStarted = true;
+  fetchBatchTickers();
+  connectWS();
+  // auto-resume listeners: browser reports internet back / tab visible again
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => {
+      if (wsStatus === 'OFFLINE') {
+        fastRetries = 0;
+        clearRetryTimers();
+        fetchBatchTickers();
+        connectWS();
+      }
+    });
+    window.addEventListener('offline', () => {
+      // instant freeze: drop the socket, onclose routes to OFFLINE
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore — onclose/onerror already fired
+        }
+      }
+    });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && wsStatus === 'OFFLINE') {
+          fastRetries = 0;
+          clearRetryTimers();
+          fetchBatchTickers();
+          connectWS();
+        }
+      });
+    }
+  }
+}
+
 function ensureAll() {
   SYMBOLS.forEach(ensure);
 }
 
 export function subscribe(fn) {
   ensureAll();
+  startEngine(); // gold timer + Binance transport start with the first listener
   if (!timer) timer = setInterval(tick, TICK_MS);
   listeners.add(fn);
   return () => {
     listeners.delete(fn);
-    // Last listener gone → stop the engine so no background interval leaks.
+    // Last listener gone → stop the gold timer so no interval leaks.
     if (listeners.size === 0 && timer) {
       clearInterval(timer);
       timer = null;
@@ -172,13 +651,29 @@ export function getSnapshot(id, tfKey = DEFAULT_TF) {
   const s = ensure(sym);
   const candles = seriesFor(sym, tfKey);
   const n = candles.length;
+  if (sym.cat === 'crypto') {
+    const ref = n > 24 ? candles[n - 25].c : candles[0] ? candles[0].c : null;
+    const candlePct = ref != null && s.price != null ? ((s.price - ref) / ref) * 100 : null;
+    const tf = TIMEFRAMES[tfKey] || TIMEFRAMES[DEFAULT_TF];
+    return {
+      sym,
+      price: s.price, // null until real Binance data arrives
+      candles,
+      changePct: s.changePct != null ? s.changePct : candlePct != null ? candlePct : 0,
+      lastT: n ? candles[n - 1].t : Math.floor(Date.now() / tf.ms) * tf.ms,
+      isLive: getFeedStatus(id) === 'LIVE',
+      feedStatus: getFeedStatus(id)
+    };
+  }
   const ref = n > 24 ? candles[n - 25].c : candles[0].c;
   return {
     sym,
     price: s.price,
     candles,
     changePct: ((s.price - ref) / ref) * 100,
-    lastT: candles[n - 1].t
+    lastT: candles[n - 1].t,
+    isLive: true,
+    feedStatus: 'SIM'
   };
 }
 
@@ -192,10 +687,15 @@ export function getPrice(id) {
 export function getCandleT(id) {
   const s = ensure(getSymbol(id));
   const arr = s.tf[DEFAULT_TF];
+  if (!arr || !arr.length) {
+    const ms = TIMEFRAMES[DEFAULT_TF].ms;
+    return Math.floor(Date.now() / ms) * ms;
+  }
   return arr[arr.length - 1].t;
 }
 
 export function fmt(price, decimals = 2) {
+  if (price == null || !isFinite(price)) return '—';
   return Number(price).toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals

@@ -4,8 +4,6 @@ import { useNzar } from '../context/NzarContext.jsx';
 import {
   PAYOUT,
   SYMBOLS,
-  TICK_MS,
-  TICKS_PER_CANDLE,
   fmt,
   getSnapshot
 } from '../data/marketDataSource.js';
@@ -31,8 +29,8 @@ const BADGE = {
   AVAXUSDT: '#E84142'
 };
 
-// Tab 2 — Markets watchlist. PAYOUT and tick constants are bound dynamically
-// from marketDataSource (no hardcoded values) and list filtering is memoized.
+// Tab 2 — Markets watchlist. PAYOUT is bound dynamically from
+// marketDataSource (no hardcoded values) and list filtering is memoized.
 export default function MarketsScreen() {
   const { favorites, toggleFavorite, selectSymbol, setActiveTab, pushToast } = useNzar();
   const [cat, setCat] = useState('all');
@@ -160,11 +158,21 @@ export default function MarketsScreen() {
               </div>
               <Sparkline symbolId={s.id} up={up} />
               <div className="tabular ml-auto text-right">
-                <div className="text-[13px] font-semibold text-t1">{fmt(snap.price, s.decimals)}</div>
-                <div className={`text-[11px] font-semibold ${up ? 'text-bull' : 'text-bear'}`}>
-                  {up ? '+' : ''}
-                  {chg.toFixed(2)}%
-                </div>
+                {snap.price == null ? (
+                  // crypto with no real Binance data yet → dash + muted red
+                  <>
+                    <div className="text-[13px] font-semibold text-t3">—</div>
+                    <div className="text-[11px] font-semibold text-bear/60">Offline</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-[13px] font-semibold text-t1">{fmt(snap.price, s.decimals)}</div>
+                    <div className={`text-[11px] font-semibold ${up ? 'text-bull' : 'text-bear'}`}>
+                      {up ? '+' : ''}
+                      {chg.toFixed(2)}%
+                    </div>
+                  </>
+                )}
               </div>
               <span className="shrink-0 rounded-md bg-bull/10 px-1.5 py-0.5 text-[9px] font-bold text-bull">
                 {Math.round(PAYOUT * 100)}%
@@ -173,8 +181,7 @@ export default function MarketsScreen() {
           );
         })}
         <p className="px-4 py-4 text-center text-[10px] leading-relaxed text-t3">
-          Simulated feed · 1 tick / {(TICK_MS / 1000).toFixed(1)}s · new candle every{' '}
-          {TICKS_PER_CANDLE} ticks
+          Hybrid feed · Live Binance Spot (8 Crypto) · Simulated Gold (XAU/USD)
         </p>
       </div>
     </div>

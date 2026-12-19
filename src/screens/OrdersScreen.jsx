@@ -25,7 +25,8 @@ function DetailRow({ label, value, valueClass = '' }) {
 
 // ---- active trade card: live P&L, animated SL→TP bar, auto TP/SL pill -----
 function ActiveCard({ order, onOpen }) {
-  const price = getPrice(order.symbolId);
+  // offline/frozen crypto → fall back to entry so P&L never shows NaN/-100%
+  const price = getPrice(order.symbolId) ?? order.entry;
   const pnl = livePnl(order, price);
   const pct = (pnl / order.invested) * 100;
   const frac = Math.min(1, Math.max(0, (price - order.sl) / (order.tp - order.sl)));
@@ -282,7 +283,7 @@ export default function OrdersScreen() {
               <DetailRow label="Close Price" value={fmt(detail.closePrice, detail.decimals)} />
             )}
             {detail.status === 'ACTIVE' && (
-              <DetailRow label="Status" value="Running — Auto TP & SL watching" valueClass="text-bull" />
+              <DetailRow label="Status" value="Running — Auto TP &amp; SL watching" valueClass="text-bull" />
             )}
             {detail.status !== 'ACTIVE' && (
               <>
