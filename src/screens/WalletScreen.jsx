@@ -40,7 +40,9 @@ function txAmount(tx) {
 }
 
 // ---- dual balance card ----------------------------------------------------
-function BalanceCard({ title, accountKey, balance, isActive, onAction }) {
+// allowWithdraw is true ONLY for the Real account — virtual demo funds can
+// never be withdrawn, so the Demo card has a single Deposit button.
+function BalanceCard({ title, accountKey, balance, isActive, allowWithdraw = false, onAction }) {
   return (
     <div
       className={`mt-3 rounded-2xl border p-4 ${
@@ -67,13 +69,15 @@ function BalanceCard({ title, accountKey, balance, isActive, onAction }) {
           <ArrowDownToLine size={15} />
           Deposit
         </button>
-        <button
-          onClick={() => onAction('withdraw', accountKey)}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-cardBorder bg-card py-2.5 text-[13px] font-bold text-t1 active:scale-[0.98]"
-        >
-          <ArrowUpFromLine size={15} />
-          Withdraw
-        </button>
+        {allowWithdraw && (
+          <button
+            onClick={() => onAction('withdraw', accountKey)}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-cardBorder bg-card py-2.5 text-[13px] font-bold text-t1 active:scale-[0.98]"
+          >
+            <ArrowUpFromLine size={15} />
+            Withdraw
+          </button>
+        )}
       </div>
     </div>
   );
@@ -114,16 +118,17 @@ export default function WalletScreen() {
       </header>
 
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        {/* card 1 — real account */}
+        {/* card 1 — real account (Deposit + Withdraw) */}
         <BalanceCard
           title="Real Account Balance"
           accountKey="REAL"
           balance={accounts.REAL.balance}
           isActive={accountType === 'REAL'}
+          allowWithdraw
           onAction={openSheet}
         />
 
-        {/* card 2 — demo account */}
+        {/* card 2 — demo account (virtual funds — Deposit only) */}
         <BalanceCard
           title="Demo Account Balance"
           accountKey="DEMO"

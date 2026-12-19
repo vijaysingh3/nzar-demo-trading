@@ -32,7 +32,7 @@ import { PAYOUT, getCandleT, getPrice, getSymbol, subscribe } from '../data/mark
 // ----------------------------------------------------------------------------
 
 const STORAGE_KEY = 'nzar_demo_v2';
-const TP_PCT = 0.0008; // TP/SL offset from entry (+/- 0.08%)
+export const TP_PCT = 0.0008; // TP/SL offset from entry (+/- 0.08%)
 const MIN_TRADE = 10;
 const MAX_TRADE = 500;
 const MAX_ORDERS = 80;
@@ -324,6 +324,11 @@ export function NzarProvider({ children }) {
   const withdraw = useCallback(
     (accountKey, amount, method = 'Bank') => {
       const key = accountKey === 'REAL' ? 'REAL' : 'DEMO';
+      if (key === 'DEMO') {
+        // Demo funds are virtual — they can never be withdrawn.
+        pushToast('Demo balance is virtual — only the Real account can withdraw', 'warn');
+        return false;
+      }
       const amt = Math.round(Number(amount) || 0);
       if (amt < 1) {
         pushToast('Enter a valid amount', 'warn');

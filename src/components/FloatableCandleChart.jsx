@@ -8,17 +8,30 @@ import {
   getSnapshot,
   subscribe
 } from '../data/marketDataSource.js';
-import { livePnl } from '../context/NzarContext.jsx';
+import { livePnl, TP_PCT } from '../context/NzarContext.jsx';
 
 const GUTTER = 68; // right price-axis gutter in px
 const AXIS_H = 20; // bottom time-axis height in px
 const PAD_L = 12; // left inset so the first timestamp never clips
+const PAD_T = 18; // top inset so the topmost price label never clips
 const DOT_HIT_R = 28; // tap hit-test radius around an entry dot
 
 const UP = '#00C875';
 const DOWN = '#FF3B5C';
 const GOLD = '#F5B700';
 const MUTED = '#6B7280';
+
+// Real-time TP/SL preview line styles — translucent, so they stay visually
+// distinct from the bright/solid TP/SL lines of a selected active order.
+const TP_LINE = 'rgba(0, 200, 117, 0.40)';
+const TP_FILL = 'rgba(0, 200, 117, 0.18)';
+const TP_TEXT = 'rgba(0, 200, 117, 0.90)';
+const SL_LINE = 'rgba(255, 59, 92, 0.40)';
+const SL_FILL = 'rgba(255, 59, 92, 0.18)';
+const SL_TEXT = 'rgba(255, 59, 92, 0.90)';
+
+// viewport moved away from the auto-fit default → show the "Live ▸" button
+const isOffView = (v) => v.panX !== 0 || Math.abs(v.panY) > 1e-9 || v.zoomY !== 1;
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -45,7 +58,7 @@ function rrect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// Dashed level line + a colored pill riding its left end.
+// Solid dashed level + pill for a SELECTED order's TP/SL (bright, on top).
 function drawLevel(ctx, x0, x1, yv, color, txt, pillDy = 0) {
   ctx.setLineDash([6, 5]);
   ctx.strokeStyle = color;
@@ -65,18 +78,45 @@ function drawLevel(ctx, x0, x1, yv, color, txt, pillDy = 0) {
   ctx.fillText(txt, x0 + 10, yv + 0.5 + pillDy);
 }
 
-// Custom canvas candlestick chart.
-//  - drag to pan (15–90 visible candles), pinch or scroll to zoom
-//  - "LIVE" snap-back button when scrolled away from the newest candle
-//  - one glowing entry dot per active trade on this symbol; tapping a dot
-//    toggles its dashed TP/SL levels + compact info card, tapping empty
-//    chart space hides them
-//  - dashed H/V grid with a bottom HH:mm time axis
+// Translucent dashed level + translucent pill for the live TP/SL preview.
+function drawPreviewLevel(ctx, x0, x1, yv, lineCol, fillCol, textCol, txt, pillDy = 0) {
+  ctx.setLineDash([5, 5]);
+  ctx.strokeStyle = lineCol;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(x0, yv);
+  ctx.lineTo(x1, yv);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const w = ctx.measureText(txt).width + 12;
+  ctx.fillStyle = fillCol;
+  rrect(ctx, x0 + 4, yv - 8 + pillDy, w, 16, 4);
+  ctx.fill();
+  ctx.fillStyle = textCol;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(txt, x0 + 10, yv + 0.5 + pillDy);
+}
+
+// True 2D free-floating canvas candlestick chart.
+//  - viewport state: panX (candle offset, history + future right margin),
+//    panY (vertical price offset in price units), visibleCandles (15–90,
+//    horizontal zoom) and zoomY (vertical scale 0.4–3.0)
+//  - single-pointer drag pans freely in BOTH axes (up/down/left/right and
+//    diagonally); pinch / mouse-wheel zooms horizontally; dragging the
+//    right price-axis gutter stretches/compresses the vertical scale (zoomY)
+//  - a compact "Live ▸" button appears whenever panX/panY/zoomY leave the
+//    auto-fit default and resets them all in one tap
+//  - real-time translucent TP/SL preview lines follow the live price on
+//    every tick (even with no active order), using the same TP_PCT offset
+//    as the Flash Trade engine
+//  - one glowing entry dot per active trade; tapping a dot toggles its
+//    solid TP/SL levels + compact info card, tapping empty chart hides them
 export default function FloatableCandleChart({ symbolId, orders = [], autoSelectId = null }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
-  const viewRef = useRef({ end: -1, count: 32 });
-  const liveRef = useRef(true);
+  const viewRef = useRef({ panX: 0, panY: 0, visibleCandles: 32, zoomY: 1 });
+  const scaleRef = useRef({ yMin: 0, yMax: 1, plotH: 1, cw: 8 }); // last drawn scale
   const dragRef = useRef(null);
   const pinchRef = useRef(null);
   const rafRef = useRef(0);
@@ -89,7 +129,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
   const selDotRef = useRef(null); // canvas coords of the selected dot
 
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const [isLive, setIsLive] = useState(true);
+  const [isOff, setIsOff] = useState(false); // show "Live ▸" reset button
   const [selectedOrderId, setSelectedOrderId] = useState(null);
   const [, setFrame] = useState(0); // forces overlay text refresh on each tick
 
@@ -125,26 +165,29 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     const candles = snap.candles;
     if (candles.length < 2) return;
     const lastT = candles[candles.length - 1].t;
-
-    const view = viewRef.current;
-    if (liveRef.current) view.end = lastT;
-    view.count = Math.min(90, Math.max(15, view.count));
-    view.end = Math.min(lastT, Math.max(view.count - 1, view.end));
-    if (view.end >= lastT) {
-      liveRef.current = true;
-      view.end = lastT;
-    }
-
     const firstT = candles[0].t;
-    const endIdx = Math.max(0, Math.min(candles.length - 1, Math.round(view.end) - firstT));
-    const startIdx = Math.max(0, endIdx - view.count + 1);
+
+    // ---- 2D viewport: right edge = newest candle + panX (panX > 0 →
+    // panned left into the future right margin, panX < 0 → back in history)
+    const view = viewRef.current;
+    view.visibleCandles = Math.min(90, Math.max(15, Math.round(view.visibleCandles)));
+    const endT = lastT + view.panX;
+    const endIdx = Math.max(0, Math.min(candles.length - 1, Math.round(endT) - firstT));
+    const startIdx = Math.max(0, endIdx - view.visibleCandles + 1);
     const visible = candles.slice(startIdx, endIdx + 1);
     if (!visible.length) return;
 
     const ords = ordersRef.current || [];
     const sel = ords.find((o) => o.id === selectedIdRef.current) || null;
 
-    // ---- Y scale — ALWAYS includes every active order's tp/sl/entry
+    // ---- real-time TP/SL preview around the LIVE price (Flash Trade offset)
+    const livePrice = snap.price;
+    const liveTp = livePrice * (1 + TP_PCT);
+    const liveSl = livePrice * (1 - TP_PCT);
+
+    // ---- Y scale: visible candles + every active order's tp/sl/entry.
+    // In auto-fit vertical mode (panY === 0) the live preview levels are
+    // always included so both lines stay visible on screen.
     let minP = Infinity;
     let maxP = -Infinity;
     visible.forEach((c) => {
@@ -157,15 +200,25 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
         if (p > maxP) maxP = p;
       });
     });
+    if (Math.abs(view.panY) < 1e-9) {
+      [liveTp, liveSl].forEach((p) => {
+        if (p < minP) minP = p;
+        if (p > maxP) maxP = p;
+      });
+    }
+    if (!isFinite(minP) || !isFinite(maxP)) return;
     const span = maxP - minP || maxP * 0.001;
-    const yMax = maxP + span * 0.12; // 12% padding
-    const yMin = minP - span * 0.12;
+    const autoCenter = (maxP + minP) / 2;
+    const half = (span / 2) * 1.12 / view.zoomY; // 12% padding, vertical zoom
+    const yMin = autoCenter + view.panY - half;
+    const yMax = autoCenter + view.panY + half;
 
     const plotW = W - GUTTER;
     const plotH = H - AXIS_H;
-    const yOf = (p) => plotH - ((p - yMin) / (yMax - yMin)) * plotH;
-    const cw = (plotW - PAD_L) / view.count;
-    const xOf = (t) => plotW - (view.end - t) * cw - cw / 2;
+    const yOf = (p) => PAD_T + (1 - (p - yMin) / (yMax - yMin)) * (plotH - PAD_T);
+    const cw = (plotW - PAD_L) / view.visibleCandles;
+    const xOf = (t) => plotW - (endT - t) * cw - cw / 2;
+    scaleRef.current = { yMin, yMax, plotH, cw };
     const dec = snap.sym.decimals;
     const fmtP = (p) => fmt(p, dec);
 
@@ -173,7 +226,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     ctx.font = '10px Inter, system-ui, sans-serif';
     ctx.textBaseline = 'middle';
     for (let i = 0; i <= 4; i++) {
-      const gy = Math.round((plotH / 4) * i) + 0.5;
+      const gy = Math.round(PAD_T + ((plotH - PAD_T) / 4) * i) + 0.5;
       ctx.setLineDash([5, 4]);
       ctx.strokeStyle = 'rgba(31,41,55,0.55)';
       ctx.lineWidth = 1;
@@ -184,9 +237,13 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
       ctx.setLineDash([]);
       ctx.fillStyle = MUTED;
       ctx.textAlign = 'left';
-      ctx.fillText(fmtP(yMin + ((plotH - gy) / plotH) * (yMax - yMin)), plotW + 6, gy);
+      ctx.fillText(
+        fmtP(yMax - ((gy - PAD_T) / (plotH - PAD_T)) * (yMax - yMin)),
+        plotW + 6,
+        gy
+      );
       if (i < 4) {
-        const my = Math.round(gy + plotH / 8) + 0.5;
+        const my = Math.round(gy + (plotH - PAD_T) / 8) + 0.5;
         ctx.setLineDash([3, 5]);
         ctx.strokeStyle = 'rgba(31,41,55,0.25)';
         ctx.beginPath();
@@ -199,11 +256,11 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
 
     // ---- vertical dashed time grid + bottom HH:mm labels
     const now = Date.now();
-    const stepT = Math.max(1, Math.round(view.count / 5));
+    const stepT = Math.max(1, Math.round(view.visibleCandles / 5));
     ctx.textAlign = 'center';
     for (
-      let t = Math.ceil((view.end - view.count + 1) / stepT) * stepT;
-      t <= view.end;
+      let t = Math.ceil((endT - view.visibleCandles + 1) / stepT) * stepT;
+      t <= endT;
       t += stepT
     ) {
       const gx = Math.round(xOf(t)) + 0.5;
@@ -241,8 +298,36 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
       ctx.fillRect(cx - bw / 2, Math.min(yo, yc), bw, Math.max(1, Math.abs(yc - yo)));
     });
 
+    // ---- real-time translucent TP/SL preview lines (move with live price)
+    const tpPY = yOf(liveTp);
+    const slPY = yOf(liveSl);
+    const pvPct = Math.round(PAYOUT * 100);
+    const pvNear = Math.abs(tpPY - slPY) < 20;
+    ctx.font = 'bold 10px Inter, system-ui, sans-serif';
+    drawPreviewLevel(
+      ctx,
+      PAD_L,
+      plotW,
+      tpPY,
+      TP_LINE,
+      TP_FILL,
+      TP_TEXT,
+      `TP +${pvPct}% \u00B7 ${fmtP(liveTp)}`
+    );
+    drawPreviewLevel(
+      ctx,
+      PAD_L,
+      plotW,
+      slPY,
+      SL_LINE,
+      SL_FILL,
+      SL_TEXT,
+      `SL -100% \u00B7 ${fmtP(liveSl)}`,
+      pvNear ? 12 : 0
+    );
+
     // ---- current price dashed line + gold price tag in the gutter
-    const yCur = yOf(snap.price);
+    const yCur = yOf(livePrice);
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = 'rgba(245,183,0,0.75)';
     ctx.lineWidth = 1;
@@ -251,7 +336,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     ctx.lineTo(plotW, yCur);
     ctx.stroke();
     ctx.setLineDash([]);
-    const tagTxt = fmtP(snap.price);
+    const tagTxt = fmtP(livePrice);
     const tw = Math.min(ctx.measureText(tagTxt).width + 12, GUTTER - 4);
     ctx.fillStyle = GOLD;
     rrect(ctx, plotW + 2, yCur - 9, tw, 18, 4);
@@ -320,7 +405,7 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
       if (isSel) selDotRef.current = { x: cx, y: ey };
     });
 
-    // ---- dashed TP/SL levels + pills for the selected order
+    // ---- solid dashed TP/SL levels + pills for the selected order
     if (sel) {
       const tpY = yOf(sel.tp);
       const slY = yOf(sel.sl);
@@ -365,25 +450,41 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     return () => ro.disconnect();
   }, []);
 
-  // wheel zoom (desktop) — needs a non-passive native listener
+  // mouse-wheel zoom (desktop) — needs a non-passive native listener
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const onWheel = (e) => {
       e.preventDefault();
       const step = e.deltaY > 0 ? 3 : -3;
-      viewRef.current.count = Math.min(90, Math.max(15, viewRef.current.count + step));
+      viewRef.current.visibleCandles = Math.min(
+        90,
+        Math.max(15, viewRef.current.visibleCandles + step)
+      );
       scheduleDraw();
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
   }, [scheduleDraw]);
 
+  // keep panX within [oldest history, future right margin]
+  const clampPan = () => {
+    const view = viewRef.current;
+    const cs = getSnapshot(symbolIdRef.current).candles;
+    if (!cs.length) return;
+    const lastT = cs[cs.length - 1].t;
+    const firstT = cs[0].t;
+    const futureMax = Math.round(view.visibleCandles * 0.8);
+    const end = Math.min(lastT + futureMax, Math.max(firstT + 4, lastT + view.panX));
+    view.panX = end - lastT;
+  };
+
   const snapToLive = () => {
-    const snap = getSnapshot(symbolIdRef.current);
-    viewRef.current.end = snap.candles[snap.candles.length - 1].t;
-    liveRef.current = true;
-    setIsLive(true);
+    const view = viewRef.current;
+    view.panX = 0;
+    view.panY = 0;
+    view.zoomY = 1;
+    setIsOff(false);
     scheduleDraw();
   };
 
@@ -399,22 +500,32 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
       const [a, b] = [...pointersRef.current.values()];
       pinchRef.current = {
         dist: Math.max(20, Math.abs(a.x - b.x)),
-        count: viewRef.current.count
+        count: viewRef.current.visibleCandles
       };
     }
-    dragRef.current = { x: pt.x, moved: 0 };
+    // pointer starting inside the right price-axis gutter → zoomY stretch
+    dragRef.current = {
+      x: pt.x,
+      y: pt.y,
+      moved: 0,
+      gutter: pt.x > sizeRef.current.w - GUTTER
+    };
   };
 
   const onPointerMove = (e) => {
     if (!pointersRef.current.has(e.pointerId)) return;
     const pt = { x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY };
+    const prev = pointersRef.current.get(e.pointerId);
+    const dx = pt.x - prev.x;
+    const dy = pt.y - prev.y;
     pointersRef.current.set(e.pointerId, pt);
 
     if (pointersRef.current.size === 2 && pinchRef.current) {
+      // pinch → horizontal zoom (visibleCandles)
       const [a, b] = [...pointersRef.current.values()];
       const dist = Math.max(20, Math.abs(a.x - b.x));
       const ratio = dist / pinchRef.current.dist;
-      viewRef.current.count = Math.round(
+      viewRef.current.visibleCandles = Math.round(
         Math.min(90, Math.max(15, pinchRef.current.count / ratio))
       );
       scheduleDraw();
@@ -422,31 +533,38 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
     }
 
     if (pointersRef.current.size === 1 && dragRef.current) {
-      const dx = pt.x - dragRef.current.x;
-      dragRef.current.x = pt.x;
-      dragRef.current.moved += Math.abs(dx);
-      if (dx !== 0) {
-        const cw = (sizeRef.current.w - GUTTER - PAD_L) / viewRef.current.count;
-        const snap = getSnapshot(symbolIdRef.current);
-        const lastT = snap.candles[snap.candles.length - 1].t;
-        const newEnd = Math.min(
-          lastT,
-          Math.max(viewRef.current.count - 1, viewRef.current.end - dx / cw)
+      const drag = dragRef.current;
+      drag.x = pt.x;
+      drag.y = pt.y;
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+
+      if (drag.gutter) {
+        // vertical drag on the price axis → stretch/compress candle height
+        viewRef.current.zoomY = Math.min(
+          3,
+          Math.max(0.4, viewRef.current.zoomY * (1 + dy / 250))
         );
-        viewRef.current.end = newEnd;
-        const live = newEnd >= lastT;
-        liveRef.current = live;
-        setIsLive(live);
-        scheduleDraw();
+      } else {
+        // free 2D pan: left/right across history + future margin AND
+        // up/down in price (dy → price units via visiblePriceRange/plotH)
+        const view = viewRef.current;
+        const { yMin, yMax, plotH, cw } = scaleRef.current;
+        view.panX -= dx / cw;
+        if (plotH > 0) view.panY += dy * ((yMax - yMin) / plotH);
+        clampPan();
       }
+      setIsOff(isOffView(viewRef.current));
+      scheduleDraw();
     }
   };
 
   const onPointerUp = (e) => {
+    const wasMulti = pointersRef.current.size >= 2;
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size < 2) pinchRef.current = null;
-    if (dragRef.current && dragRef.current.moved < 6) {
-      // tap (not drag) — dot-specific hit-testing
+
+    // tap (not drag, not part of a pinch) — dot-specific hit-testing
+    if (!wasMulti && dragRef.current && dragRef.current.moved < 6) {
       const pt = { x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY };
       let hit = null;
       for (const d of dotsRef.current) {
@@ -458,6 +576,13 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
       // tapping a dot toggles its TP/SL lines + info card;
       // tapping empty chart space hides them
       setSelectedOrderId((prev) => (hit ? (prev === hit.id ? null : hit.id) : null));
+    }
+
+    // a pointer left a pinch — re-anchor the remaining one so the view
+    // does not jump, and make sure it cannot fire a tap
+    if (pointersRef.current.size === 1 && dragRef.current) {
+      const [rp] = [...pointersRef.current.values()];
+      dragRef.current = { x: rp.x, y: rp.y, moved: 99, gutter: false };
     }
     if (pointersRef.current.size === 0) dragRef.current = null;
   };
@@ -511,19 +636,19 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
           <div className="text-t3">Tap dot to hide</div>
         </div>
       )}
-      {!isLive && (
+      {isOff && (
         <button
           onClick={snapToLive}
-          className="absolute right-[80px] z-10 flex items-center gap-1 rounded-full border border-gold/50 bg-[#0B0F14]/90 px-3 py-1.5 text-[11px] font-bold text-gold active:scale-95"
-          style={{ bottom: AXIS_H + 8 }}
+          className="absolute z-10 flex items-center gap-1 rounded-full border border-gold/50 bg-[#0B0F14]/90 px-3 py-1.5 text-[11px] font-bold text-gold active:scale-95"
+          style={{ right: GUTTER + 8, bottom: AXIS_H + 8 }}
         >
           <span className="live-dot h-1.5 w-1.5 rounded-full bg-gold" />
-          LIVE
+          Live
           <ChevronRight size={12} />
         </button>
       )}
       <div className="pointer-events-none absolute left-2 top-2 text-[9px] text-t3">
-        drag · pinch/scroll to zoom
+        2D drag · pinch/scroll to zoom · drag price axis to stretch
       </div>
     </div>
   );
