@@ -283,7 +283,7 @@ export default function OrdersScreen() {
               <DetailRow label="Close Price" value={fmt(detail.closePrice, detail.decimals)} />
             )}
             {detail.status === 'ACTIVE' && (
-              <DetailRow label="Status" value="Running — Auto TP &amp; SL watching" valueClass="text-bull" />
+              <DetailRow label="Status" value="Running — Auto TP & SL watching" valueClass="text-bull" />
             )}
             {detail.status !== 'ACTIVE' && (
               <>

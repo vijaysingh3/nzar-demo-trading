@@ -29,8 +29,8 @@ const BADGE = {
   AVAXUSDT: '#E84142'
 };
 
-// Tab 2 — Markets watchlist. PAYOUT is bound dynamically from
-// marketDataSource (no hardcoded values) and list filtering is memoized.
+// Tab 2 — Markets watchlist. PAYOUT and tick constants are bound dynamically
+// from marketDataSource (no hardcoded values) and list filtering is memoized.
 export default function MarketsScreen() {
   const { favorites, toggleFavorite, selectSymbol, setActiveTab, pushToast } = useNzar();
   const [cat, setCat] = useState('all');
