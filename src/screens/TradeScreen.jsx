@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
-import { Bell, Check, ChevronDown, Lock, Minus, Plus, Star, Zap } from 'lucide-react';
+import { Bell, Check, ChevronDown, Lock, Minus, Plus, Star, Wifi, WifiOff, Zap } from 'lucide-react';
 import { useNzar } from '../context/NzarContext.jsx';
-import { PAYOUT, SYMBOLS, fmt, getSnapshot } from '../data/marketDataSource.js';
+import {
+  PAYOUT,
+  SYMBOLS,
+  fmt,
+  getSnapshot,
+  isCryptoSymbol
+} from '../data/marketDataSource.js';
 import FloatableCandleChart from '../components/FloatableCandleChart.jsx';
 import Sheet from '../components/Sheet.jsx';
 
@@ -11,8 +17,62 @@ function badgeText(sym) {
   return sym.id === 'XAUUSD' ? 'Au' : sym.label.split('/')[0];
 }
 
+// asset feed badge: gold SIM (gold) · crypto LIVE (green) · crypto
+// RECONNECTING/CONNECTING SYNC (red) · crypto OFFLINE (red)
+function FeedBadge({ id, feedStatus }) {
+  if (!isCryptoSymbol(id)) {
+    return (
+      <span className="flex items-center gap-1 rounded bg-gold/10 px-1 py-0.5 text-[8px] font-bold text-gold">
+        <span className="live-dot h-1 w-1 rounded-full bg-gold" />
+        SIM
+      </span>
+    );
+  }
+  const live = feedStatus === 'LIVE';
+  const label = live ? 'LIVE' : feedStatus === 'OFFLINE' ? 'OFFLINE' : 'SYNC';
+  return (
+    <span
+      className={`flex items-center gap-1 rounded px-1 py-0.5 text-[8px] font-bold ${
+        live ? 'bg-bull/10 text-bull' : 'bg-bear/15 text-bear'
+      }`}
+    >
+      <span className={`live-dot h-1 w-1 rounded-full ${live ? 'bg-bull' : 'bg-bear'}`} />
+      {label}
+    </span>
+  );
+}
+
 function fmtINR(n) {
   return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// real-time feed tracker pill — pink pulsing Wi-Fi while the feed is
+// ticking (SIM gold / LIVE crypto / SYNC reconnecting), red Wi-FiOff offline
+function FeedTracker({ feedStatus }) {
+  const offline = feedStatus === 'OFFLINE';
+  const label =
+    feedStatus === 'SIM' || feedStatus === 'LIVE'
+      ? feedStatus
+      : offline
+        ? 'OFFLINE'
+        : 'SYNC';
+  const pink = '#EC4899';
+  return (
+    <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-cardBorder bg-elevated px-2.5 py-1">
+      {offline ? (
+        <WifiOff size={12} className="shrink-0 text-bear" />
+      ) : (
+        <Wifi
+          size={12}
+          className={`shrink-0 ${feedStatus === 'SIM' || feedStatus === 'LIVE' ? 'live-dot' : ''}`}
+          style={{ color: pink }}
+        />
+      )}
+      <span className={`text-[9px] font-extrabold ${offline ? 'text-bear' : ''}`} style={offline ? undefined : { color: pink }}>
+        {label}
+      </span>
+    </div>
+  );
 }
 
 // Tab 1 — zero-scroll single-screen Trade layout. Everything fits a 390×844
@@ -75,13 +135,16 @@ export default function TradeScreen() {
           </div>
           <span className="text-[16px] font-extrabold tracking-tight text-t1">Nzar</span>
         </div>
-        <button
-          onClick={() => pushToast('No new notifications — demo build', 'info')}
-          className="grid h-8 w-8 place-items-center rounded-lg border border-cardBorder bg-elevated active:scale-95"
-          aria-label="Notifications"
-        >
-          <Bell size={14} className="text-t2" />
-        </button>
+        <div className="flex items-center gap-2">
+          <FeedTracker feedStatus={snap.feedStatus} />
+          <button
+            onClick={() => pushToast('No new notifications — demo build', 'info')}
+            className="grid h-8 w-8 place-items-center rounded-lg border border-cardBorder bg-elevated active:scale-95"
+            aria-label="Notifications"
+          >
+            <Bell size={14} className="text-t2" />
+          </button>
+        </div>
       </header>
 
       {/* combined card: asset (left ~55%) + dual account switcher (right ~45%) */}
@@ -100,18 +163,14 @@ export default function TradeScreen() {
               <ChevronDown size={12} className="shrink-0 text-t3" />
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <span className="flex items-center gap-1 rounded bg-bull/10 px-1 py-0.5 text-[8px] font-bold text-bull">
-                <span className="live-dot h-1 w-1 rounded-full bg-bull" />
-                LIVE
-              </span>
+              <FeedBadge id={sym.id} feedStatus={snap.feedStatus} />
               <span className="truncate text-[9.5px] text-t3">{sym.name}</span>
             </div>
           </div>
           <div className="tabular ml-auto shrink-0 text-right">
             <div className="text-[13px] font-bold text-t1">{fmt(snap.price, sym.decimals)}</div>
             <div className={`text-[9.5px] font-semibold ${chg >= 0 ? 'text-bull' : 'text-bear'}`}>
-              {chg >= 0 ? '+' : ''}
-              {chg.toFixed(2)}%
+              {snap.price == null ? '—' : `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`}
             </div>
           </div>
         </button>
@@ -248,17 +307,24 @@ export default function TradeScreen() {
         </div>
 
         <div className="mt-2.5 flex gap-3">
+          {/* offline crypto stays clickable (dimmed) so placeOrder() fires the
+              "Please connect with internet" toast; hard-disable only for an
+              invalid amount / insufficient balance */}
           <button
             disabled={!canTrade}
             onClick={() => place('CALL')}
-            className="flex-1 rounded-xl bg-bull py-3 text-[13.5px] font-extrabold text-[#04150D] disabled:opacity-40 active:scale-[0.98]"
+            className={`flex-1 rounded-xl bg-bull py-3 text-[13.5px] font-extrabold text-[#04150D] disabled:opacity-40 active:scale-[0.98] ${
+              snap.isLive ? '' : 'opacity-50'
+            }`}
           >
             ▲ CALL / UP (Buy)
           </button>
           <button
             disabled={!canTrade}
             onClick={() => place('PUT')}
-            className="flex-1 rounded-xl bg-bear py-3 text-[13.5px] font-extrabold text-[#2A040C] disabled:opacity-40 active:scale-[0.98]"
+            className={`flex-1 rounded-xl bg-bear py-3 text-[13.5px] font-extrabold text-[#2A040C] disabled:opacity-40 active:scale-[0.98] ${
+              snap.isLive ? '' : 'opacity-50'
+            }`}
           >
             ▼ PUT / DOWN (Sell)
           </button>
@@ -298,8 +364,7 @@ export default function TradeScreen() {
                 <div className="tabular ml-auto text-right">
                   <div className="text-[13px] font-semibold text-t1">{fmt(ss.price, s.decimals)}</div>
                   <div className={`text-[10px] ${c >= 0 ? 'text-bull' : 'text-bear'}`}>
-                    {c >= 0 ? '+' : ''}
-                    {c.toFixed(2)}%
+                    {ss.price == null ? '—' : `${c >= 0 ? '+' : ''}${c.toFixed(2)}%`}
                   </div>
                 </div>
                 {isSel && <Check size={15} className="ml-1 shrink-0 text-gold" />}
