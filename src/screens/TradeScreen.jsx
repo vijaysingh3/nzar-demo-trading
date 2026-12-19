@@ -243,7 +243,8 @@ export default function TradeScreen() {
           Auto Targets:{' '}
           <span className="text-bull">TP +{Math.round(PAYOUT * 100)}%</span> (Profit {'\u20B9'}
           {(amount * PAYOUT).toFixed(0)}) · <span className="text-bear">SL -100%</span> (Loss{' '}
-          {'\u20B9'}0) | No Time Limit
+          {'\u20B9'}
+          {amount}) | No Time Limit
         </div>
 
         <div className="mt-2.5 flex gap-3">
