@@ -1,7 +1,7 @@
 {
   "name": "nzar-demo-trading",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Nzar — mobile-first demo flash trading web app (React 18 + Vite + Tailwind CSS)",
   "scripts": {

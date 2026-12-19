@@ -118,6 +118,11 @@ export function subscribe(fn) {
   listeners.add(fn);
   return () => {
     listeners.delete(fn);
+    // Last listener gone → stop the engine so no background interval leaks.
+    if (listeners.size === 0 && timer) {
+      clearInterval(timer);
+      timer = null;
+    }
   };
 }
 

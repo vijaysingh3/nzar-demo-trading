@@ -1,26 +1,28 @@
 import React, { useState } from 'react';
-import {
-  Check,
-  ChevronDown,
-  Lock,
-  Minus,
-  Plus,
-  Star,
-  TrendingDown,
-  TrendingUp,
-  Wallet,
-  Zap
-} from 'lucide-react';
+import { Bell, Check, ChevronDown, Lock, Minus, Plus, Star, Zap } from 'lucide-react';
 import { useNzar } from '../context/NzarContext.jsx';
 import { PAYOUT, SYMBOLS, fmt, getSnapshot } from '../data/marketDataSource.js';
 import FloatableCandleChart from '../components/FloatableCandleChart.jsx';
-import ActiveOrderCard from '../components/ActiveOrderCard.jsx';
 import Sheet from '../components/Sheet.jsx';
 
-const CHIPS = [10, 50, 100, 250, 500];
+const CHIPS = [10, 20, 50, 100, 200, 500];
 
+function badgeText(sym) {
+  return sym.id === 'XAUUSD' ? 'Au' : sym.label.split('/')[0];
+}
+
+function fmtINR(n) {
+  return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// Tab 1 — zero-scroll single-screen Trade layout. Everything fits a 390×844
+// viewport: compact header, combined asset + account card, mode switcher,
+// flexible chart and a compact execution dock with CALL/PUT always visible.
 export default function TradeScreen() {
   const {
+    accountType,
+    setAccountType,
+    accounts,
     balance,
     orders,
     favorites,
@@ -28,206 +30,236 @@ export default function TradeScreen() {
     selectSymbol,
     placeOrder,
     toggleFavorite,
+    pushToast,
     setActiveTab
   } = useNzar();
 
   const [amount, setAmount] = useState(100);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [acctOpen, setAcctOpen] = useState(false);
   const [leverageOpen, setLeverageOpen] = useState(false);
+  const [lastTradeId, setLastTradeId] = useState(null);
 
   const snap = getSnapshot(selectedSymbol);
   const sym = snap.sym;
   const chg = snap.changePct;
 
   const activeHere = orders.filter((o) => o.status === 'ACTIVE' && o.symbolId === selectedSymbol);
-  const featured = activeHere[0] || null;
   const canTrade = amount >= 10 && amount <= 500 && balance >= amount;
+
+  const place = (dir) => {
+    const o = placeOrder(selectedSymbol, dir, amount);
+    if (o) setLastTradeId(o.id); // chart auto-opens this trade's TP/SL
+  };
 
   const pick = (s) => {
     selectSymbol(s.id);
     setPickerOpen(false);
   };
 
+  const switchAccount = (k) => {
+    setAccountType(k);
+    setAcctOpen(false);
+    pushToast(`Switched to ${k === 'DEMO' ? 'Demo' : 'Real'} Account`, 'info');
+  };
+
   return (
-    <div className="absolute inset-0 flex flex-col">
-      {/* header */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-cardBorder px-4">
+    <div className="absolute inset-0 flex flex-col overflow-hidden">
+      {acctOpen && <div className="absolute inset-0 z-20" onClick={() => setAcctOpen(false)} />}
+
+      {/* compact header */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-cardBorder px-4">
         <div className="flex items-center gap-2">
-          <div className="grid h-8 w-8 place-items-center rounded-lg border border-gold/40 bg-gold/15">
-            <Zap size={15} className="text-gold" />
+          <div className="grid h-7 w-7 place-items-center rounded-lg border border-gold/40 bg-gold/15">
+            <Zap size={14} className="text-gold" />
           </div>
-          <span className="text-[17px] font-extrabold tracking-tight text-t1">Nzar</span>
-          <span className="rounded border border-gold/40 bg-gold/10 px-1.5 py-0.5 text-[9px] font-extrabold text-gold">
-            DEMO
-          </span>
+          <span className="text-[16px] font-extrabold tracking-tight text-t1">Nzar</span>
         </div>
         <button
-          onClick={() => setActiveTab('wallet')}
-          className="tabular flex items-center gap-1.5 rounded-full border border-cardBorder bg-elevated px-3 py-1.5 active:scale-95"
+          onClick={() => pushToast('No new notifications — demo build', 'info')}
+          className="grid h-8 w-8 place-items-center rounded-lg border border-cardBorder bg-elevated active:scale-95"
+          aria-label="Notifications"
         >
-          <Wallet size={13} className="text-gold" />
-          <span className="text-[13px] font-bold text-t1">
-            {'\u20B9'}
-            {balance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </span>
+          <Bell size={14} className="text-t2" />
         </button>
       </header>
 
-      {/* asset selector */}
-      <button
-        onClick={() => setPickerOpen(true)}
-        className="mx-4 mt-3 flex shrink-0 items-center gap-3 rounded-xl border border-cardBorder bg-card px-3 py-2.5 text-left active:scale-[0.99]"
-      >
-        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-gold/10">
-          <Zap size={15} className="text-gold" />
-        </div>
-        <div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[14px] font-bold text-t1">{sym.label}</span>
-            <span className="flex items-center gap-1 rounded bg-bull/10 px-1 py-0.5 text-[8px] font-bold text-bull">
-              <span className="live-dot h-1 w-1 rounded-full bg-bull" />
-              LIVE
-            </span>
+      {/* combined card: asset (left ~55%) + dual account switcher (right ~45%) */}
+      <div className="mx-3 mt-2.5 flex shrink-0 items-stretch rounded-xl border border-cardBorder bg-card">
+        <button
+          onClick={() => setPickerOpen(true)}
+          className="flex min-w-0 flex-[55] items-center gap-2.5 px-3 py-2.5 text-left active:bg-elevated"
+          aria-label="Select asset"
+        >
+          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-gold/10 text-[11.5px] font-extrabold text-gold">
+            {badgeText(sym)}
           </div>
-          <div className="text-[10px] text-t3">
-            {sym.name} · payout 85%
+          <div className="min-w-0">
+            <div className="flex items-center gap-1">
+              <span className="truncate text-[12.5px] font-bold text-t1">{sym.label}</span>
+              <ChevronDown size={12} className="shrink-0 text-t3" />
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <span className="flex items-center gap-1 rounded bg-bull/10 px-1 py-0.5 text-[8px] font-bold text-bull">
+                <span className="live-dot h-1 w-1 rounded-full bg-bull" />
+                LIVE
+              </span>
+              <span className="truncate text-[9.5px] text-t3">{sym.name}</span>
+            </div>
           </div>
-        </div>
-        <div className="tabular ml-auto text-right">
-          <div className="text-[14px] font-bold text-t1">{fmt(snap.price, sym.decimals)}</div>
-          <div className={`text-[10px] font-semibold ${chg >= 0 ? 'text-bull' : 'text-bear'}`}>
-            {chg >= 0 ? '+' : ''}
-            {chg.toFixed(2)}%
+          <div className="tabular ml-auto shrink-0 text-right">
+            <div className="text-[13px] font-bold text-t1">{fmt(snap.price, sym.decimals)}</div>
+            <div className={`text-[9.5px] font-semibold ${chg >= 0 ? 'text-bull' : 'text-bear'}`}>
+              {chg >= 0 ? '+' : ''}
+              {chg.toFixed(2)}%
+            </div>
           </div>
-        </div>
-        <ChevronDown size={16} className="shrink-0 text-t3" />
-      </button>
+        </button>
 
-      {/* mode switcher */}
-      <div className="mx-4 mt-2.5 flex shrink-0 gap-2">
-        <div className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-gold/50 bg-gold/10 py-2 text-[12px] font-bold text-gold">
+        <div className="my-2 w-px shrink-0 bg-cardBorder" />
+
+        <div className="relative flex-[45]">
+          <button
+            onClick={() => setAcctOpen((v) => !v)}
+            className="flex h-full w-full items-center gap-2 px-3 py-2.5 text-left active:bg-elevated"
+            aria-label="Switch account"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1">
+                <span className="truncate text-[11.5px] font-bold text-t2">
+                  {accountType === 'DEMO' ? 'Demo Account' : 'Real Account'}
+                </span>
+                <ChevronDown size={12} className="shrink-0 text-t3" />
+              </div>
+              <div className="tabular truncate text-[14px] font-extrabold text-t1">
+                {'\u20B9'}
+                {fmtINR(balance)}
+              </div>
+            </div>
+          </button>
+          {acctOpen && (
+            <div className="absolute right-2 top-[calc(100%+8px)] z-30 w-[200px] overflow-hidden rounded-xl border border-cardBorder bg-nav shadow-xl anim-in">
+              <div className="px-3 pb-1 pt-2.5 text-[9px] font-bold uppercase tracking-wide text-t3">
+                Switch Account
+              </div>
+              {['DEMO', 'REAL'].map((k) => (
+                <button
+                  key={k}
+                  onClick={() => switchAccount(k)}
+                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left active:bg-elevated"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-bold text-t1">
+                      {k === 'DEMO' ? 'Demo Account' : 'Real Account'}
+                    </div>
+                    <div className="tabular text-[10px] text-t3">
+                      {'\u20B9'}
+                      {fmtINR(accounts[k].balance)}
+                    </div>
+                  </div>
+                  {accountType === k && <Check size={14} className="shrink-0 text-gold" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* mode switcher row */}
+      <div className="mx-3 mt-2 flex shrink-0 gap-2">
+        <div className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-bull/50 bg-bull/10 py-1.5 text-[12px] font-bold text-bull">
           <Zap size={13} />
           Flash Trade
         </div>
         <button
           onClick={() => setLeverageOpen(true)}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-cardBorder bg-card py-2 text-[12px] font-bold text-t3 active:scale-[0.98]"
+          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-cardBorder bg-card py-1.5 text-[12px] font-bold text-t3 active:scale-[0.98]"
         >
           <Lock size={12} />
-          Leverage
+          Leverage Mode (Soon)
         </button>
       </div>
 
-      {/* chart */}
-      <div className="relative mt-2 h-[42%] min-h-[230px] shrink-0 border-b border-cardBorder">
-        <FloatableCandleChart symbolId={selectedSymbol} order={featured} />
+      {/* flexible candlestick chart */}
+      <div className="relative mx-3 mt-2 min-h-[240px] flex-1 overflow-hidden rounded-xl border border-cardBorder bg-card">
+        <FloatableCandleChart
+          symbolId={selectedSymbol}
+          orders={activeHere}
+          autoSelectId={lastTradeId}
+        />
+      </div>
+      <div className="h-[15px] shrink-0 text-center text-[9px] leading-[15px] text-t3">
+        {activeHere.length > 0
+          ? 'Tap dot to show/hide TP/SL lines · drag to pan · pinch to zoom'
+          : 'drag to pan · pinch/scroll to zoom'}
       </div>
 
-      {/* controls */}
-      <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto">
-        {activeHere.length > 0 && (
-          <div className="space-y-2 px-4 pt-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-t2">
-                Active Trade{activeHere.length > 1 ? 's' : ''}
-              </span>
-              <button
-                onClick={() => setActiveTab('orders')}
-                className="text-[11px] font-bold text-gold"
-              >
-                All orders
-              </button>
-            </div>
-            {activeHere.map((o) => (
-              <ActiveOrderCard key={o.id} order={o} />
-            ))}
-          </div>
-        )}
-
-        <div className="px-4 pt-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] font-semibold text-t2">Investment</span>
-            <span className="text-[11px] font-bold text-bull">
-              Win +{'\u20B9'}
-              {(amount * PAYOUT).toFixed(2)}
+      {/* compact execution dock */}
+      <div className="shrink-0 px-3 pb-2.5 pt-1.5">
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={() => setAmount((a) => Math.max(10, a - 10))}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-cardBorder bg-elevated text-t1 active:scale-95"
+            aria-label="Decrease investment"
+          >
+            <Minus size={14} />
+          </button>
+          <div className="flex flex-1 items-baseline justify-center gap-1.5 rounded-xl border border-cardBorder bg-card py-2">
+            <span className="text-[9.5px] font-semibold uppercase tracking-wide text-t3">
+              Investment:
+            </span>
+            <span className="tabular text-[19px] font-extrabold leading-none text-t1">
+              {'\u20B9'}
+              {amount}
             </span>
           </div>
-
-          <div className="mt-2 flex items-center gap-3">
-            <button
-              onClick={() => setAmount((a) => Math.max(10, a - 10))}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-cardBorder bg-elevated text-t1 active:scale-95"
-              aria-label="Decrease amount"
-            >
-              <Minus size={15} />
-            </button>
-            <div className="flex-1 rounded-xl border border-cardBorder bg-card py-2 text-center">
-              <div className="tabular text-[20px] font-extrabold text-t1">
-                {'\u20B9'}
-                {amount}
-              </div>
-              <div className="text-[9px] font-semibold uppercase tracking-wide text-t3">
-                min {'\u20B9'}10 · max {'\u20B9'}500
-              </div>
-            </div>
-            <button
-              onClick={() => setAmount((a) => Math.min(500, a + 10))}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-cardBorder bg-elevated text-t1 active:scale-95"
-              aria-label="Increase amount"
-            >
-              <Plus size={15} />
-            </button>
-          </div>
-
-          <div className="no-scrollbar mt-2 flex gap-2 overflow-x-auto">
-            {CHIPS.map((c) => (
-              <button
-                key={c}
-                onClick={() => setAmount(c)}
-                className={`shrink-0 rounded-lg border px-3 py-1.5 text-[11px] font-bold ${
-                  amount === c
-                    ? 'border-gold/60 bg-gold/10 text-gold'
-                    : 'border-cardBorder bg-card text-t2'
-                }`}
-              >
-                {'\u20B9'}
-                {c}
-              </button>
-            ))}
-            <button
-              onClick={() => setAmount(500)}
-              className={`shrink-0 rounded-lg border px-3 py-1.5 text-[11px] font-bold ${
-                amount === 500 ? 'border-gold/60 bg-gold/10 text-gold' : 'border-cardBorder bg-card text-t2'
-              }`}
-            >
-              MAX
-            </button>
-          </div>
-
-          <p className="tabular mt-2 text-[10px] leading-relaxed text-t3">
-            TP/SL auto-set at &plusmn;0.08% from entry · TP hit pays back {'\u20B9'}
-            {(amount * 1.85).toFixed(2)} · SL hit returns {'\u20B9'}0
-          </p>
+          <button
+            onClick={() => setAmount((a) => Math.min(500, a + 10))}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-cardBorder bg-elevated text-t1 active:scale-95"
+            aria-label="Increase investment"
+          >
+            <Plus size={14} />
+          </button>
         </div>
 
-        <div className="flex gap-3 px-4 pb-4 pt-3">
+        <div className="mt-2 flex gap-1.5">
+          {CHIPS.map((c) => (
+            <button
+              key={c}
+              onClick={() => setAmount(c)}
+              className={`tabular flex-1 rounded-lg border py-1.5 text-[11px] font-bold ${
+                amount === c
+                  ? 'border-gold/60 bg-gold/10 text-gold'
+                  : 'border-cardBorder bg-card text-t2'
+              }`}
+            >
+              {'\u20B9'}
+              {c}
+            </button>
+          ))}
+        </div>
+
+        <div className="tabular mt-2 truncate rounded-xl border border-cardBorder bg-elevated px-2.5 py-2 text-[10px] font-semibold text-t2">
+          Auto Targets:{' '}
+          <span className="text-bull">TP +{Math.round(PAYOUT * 100)}%</span> (Profit {'\u20B9'}
+          {(amount * PAYOUT).toFixed(0)}) · <span className="text-bear">SL -100%</span> (Loss{' '}
+          {'\u20B9'}0) | No Time Limit
+        </div>
+
+        <div className="mt-2.5 flex gap-3">
           <button
             disabled={!canTrade}
-            onClick={() => placeOrder(selectedSymbol, 'CALL', amount)}
-            className="flex flex-1 flex-col items-center justify-center gap-0.5 rounded-xl bg-bull py-2.5 font-extrabold text-[#04150D] disabled:opacity-40 active:scale-[0.98]"
+            onClick={() => place('CALL')}
+            className="flex-1 rounded-xl bg-bull py-3 text-[13.5px] font-extrabold text-[#04150D] disabled:opacity-40 active:scale-[0.98]"
           >
-            <TrendingUp size={20} />
-            <span className="text-[14px]">CALL</span>
-            <span className="text-[9px] font-bold opacity-70">PRICE UP</span>
+            ▲ CALL / UP (Buy)
           </button>
           <button
             disabled={!canTrade}
-            onClick={() => placeOrder(selectedSymbol, 'PUT', amount)}
-            className="flex flex-1 flex-col items-center justify-center gap-0.5 rounded-xl bg-bear py-2.5 font-extrabold text-[#2A040C] disabled:opacity-40 active:scale-[0.98]"
+            onClick={() => place('PUT')}
+            className="flex-1 rounded-xl bg-bear py-3 text-[13.5px] font-extrabold text-[#2A040C] disabled:opacity-40 active:scale-[0.98]"
           >
-            <TrendingDown size={20} />
-            <span className="text-[14px]">PUT</span>
-            <span className="text-[9px] font-bold opacity-70">PRICE DOWN</span>
+            ▼ PUT / DOWN (Sell)
           </button>
         </div>
       </div>
@@ -287,7 +319,7 @@ export default function TradeScreen() {
             <h3 className="mt-3 text-[15px] font-bold text-t1">Leverage Coming Soon</h3>
             <p className="mt-1.5 text-[12px] leading-relaxed text-t2">
               Leveraged margin trading is under development. For now, enjoy Flash Trade mode with a
-              fixed +85% payout.
+              fixed +{Math.round(PAYOUT * 100)}% payout.
             </p>
             <button
               onClick={() => setLeverageOpen(false)}

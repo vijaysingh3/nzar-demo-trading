@@ -13,24 +13,31 @@ money — no real funds, no sign-up, everything stays in your browser.
 ## Features
 
 - **Flash Trade engine** — CALL/PUT positions of ₹10–₹500 with TP/SL auto-set at
-  ±0.08% from entry. TP hit pays **+85% profit**, SL hit loses the invested amount,
-  and **Instant Cashout** closes a running trade at its live P&L.
+  ±0.08% from entry. Trades close **only on Auto TP (+85% profit)** or
+  **Auto SL (−100%)** — no manual cashout, no time limit.
+- **Dual accounts** — a fully independent Demo account (₹50,000) and Real account
+  (₹4,250 — also simulated), switchable instantly from the Trade screen, with
+  separate orders, stats and transaction ledgers per account.
 - **9 assets** — XAU/USD (gold) plus BTC, ETH, SOL, BNB, XRP, DOGE, ADA and AVAX
   (all 85% payout) on a simulated feed: 1 tick every 0.9 s, a new candle every 6 ticks.
 - **Custom canvas candlestick chart** — drag to pan, pinch or scroll to zoom
-  (15–90 visible candles), right-side price axis with live gold price tag, glowing
-  entry marker for the active trade, and tap-to-toggle TP/SL dashed levels with an
-  info card. A **LIVE** button snaps back to the newest candle.
-- **Markets watchlist** — search, category chips (All / Crypto / Metals / Favorites),
-  star favourites and live canvas sparklines.
-- **Orders** — Active/Closed tabs, SL→TP progress bars, order details sheet with
-  every field (entry, TP, SL, close price, credited amount, timestamps).
-- **Demo wallet** — starts at ₹50,000 virtual. Deposits, withdrawals, payment-method
-  cards and a full transaction history.
-- **Profile** — win rate, net P&L, volume, best trade, and a one-tap
-  **Reset Demo Data** with confirmation.
-- **Persistence** — orders, wallet, transactions and favourites are stored in
-  `localStorage`, so your session survives a refresh.
+  (15–90 visible candles), right-side price axis with live gold price tag, dashed
+  H/V grid with a bottom HH:mm time axis, one glowing entry dot per active trade
+  (the newest trade auto-opens its TP/SL lines), dot-specific tap hit-testing and a
+  floating info card. A **LIVE** button snaps back to the newest candle.
+- **Markets watchlist** — search with a clear button, category pills
+  (All / Gold / Crypto), mode sub-tabs, distinct coloured coin badges, star
+  favourites and live canvas sparklines.
+- **Orders** — • Active / Closed History tabs filtered by the active account,
+  animated SL→TP progress bars with live % markers, Entry / Target TP / SL
+  readouts, Auto TP & SL status pills and an order details bottom sheet.
+- **Wallet** — dual balance cards with **Quick Deposit / Quick Withdraw** bottom
+  sheets and a full transaction history with an accurate `balanceAfter` per row.
+- **Profile** — user card with 3-column dynamic stats (Total Trades, Win Rate,
+  Trader Rank), a menu (Account & Security, KYC, Analytics, Support…) and a
+  one-tap **Reset Demo Data** with confirmation.
+- **Persistence** — both accounts, orders, transactions and favourites are stored
+  in `localStorage` (`nzar_demo_v2`), so your session survives a refresh.
 
 ## Tech stack
 
@@ -64,20 +71,19 @@ it on Vercel instead.
     ├── main.jsx
     ├── index.css                # Tailwind + animations
     ├── data/marketDataSource.js # simulated live feed engine (swappable)
-    ├── context/NzarContext.jsx  # state, localStorage, TP/SL engine, wallet
+    ├── context/NzarContext.jsx  # dual accounts, localStorage, auto TP/SL engine
     ├── utils/format.js          # money/time helpers
     ├── components
-    │   ├── FloatableCandleChart.jsx  # canvas chart: pan/zoom/overlays
-    │   ├── ActiveOrderCard.jsx       # live P&L + progress + cashout
+    │   ├── FloatableCandleChart.jsx  # canvas chart: pan/zoom/dots/TP-SL
     │   ├── Sparkline.jsx             # canvas sparkline
     │   ├── BottomNav.jsx             # 5-tab navigation
     │   └── Sheet.jsx                 # bottom sheet wrapper
     └── screens
-        ├── TradeScreen.jsx    # header, asset selector, chart, CALL/PUT
-        ├── MarketsScreen.jsx  # search, categories, sparklines
+        ├── TradeScreen.jsx    # zero-scroll trade screen (chart + CALL/PUT)
+        ├── MarketsScreen.jsx  # search, categories, badges, sparklines
         ├── OrdersScreen.jsx   # active/closed + order details
-        ├── WalletScreen.jsx   # balance, deposit/withdraw, transactions
-        └── ProfileScreen.jsx  # stats, about, reset
+        ├── WalletScreen.jsx   # dual balances, quick sheets, transactions
+        └── ProfileScreen.jsx  # user card, stats, menu, reset
 ```
 
 The whole app talks to the price feed only through `src/data/marketDataSource.js`,

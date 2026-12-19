@@ -9,9 +9,34 @@ import React, {
 } from 'react';
 import { PAYOUT, getCandleT, getPrice, getSymbol, subscribe } from '../data/marketDataSource.js';
 
-const STORAGE_KEY = 'nzar_demo_v1';
-const DEFAULT_BALANCE = 50000;
+// ----------------------------------------------------------------------------
+// Nzar — global app context (dual account)
+// ----------------------------------------------------------------------------
+// Two fully independent accounts (DEMO / REAL), each with its own balance,
+// orders and transaction ledger. Every trade, settlement and stat below
+// operates strictly on ONE account; the UI always reads the ACTIVE account.
+//
+//   accountType                 'DEMO' | 'REAL' (default 'DEMO')
+//   placeOrder() -> order|null  returns the order so the chart can auto-open
+//                               its TP/SL levels right away
+//   deposit(key, amount, method) / withdraw(key, amount, method)
+//                               act on the GIVEN account (not just the active
+//                               one) so the Wallet cards can top up either
+//                               balance from either account view
+//   every addTx entry stores the exact `balanceAfter` of that account
+//
+// Flash Trade engine (no manual cashout — pure auto TP/SL):
+//   entry        deducts `invested`     -> TRADE   tx (-invested)
+//   price hits tp -> TP_HIT, credit invested × (1 + PAYOUT), tx +credit (payout)
+//   price hits sl -> SL_HIT, credit ₹0,              tx amount 0 (settled loss)
+// ----------------------------------------------------------------------------
+
+const STORAGE_KEY = 'nzar_demo_v2';
 const TP_PCT = 0.0008; // TP/SL offset from entry (+/- 0.08%)
+const MIN_TRADE = 10;
+const MAX_TRADE = 500;
+const MAX_ORDERS = 80;
+const MAX_TXS = 120;
 
 const NzarContext = createContext(null);
 
@@ -25,15 +50,23 @@ export function useNzar() {
 // At entry the position sits at -7.5%, so it must move your way to profit.
 export function livePnl(order, price) {
   const frac = (price - order.sl) / (order.tp - order.sl);
-  const pct = Math.min(85, Math.max(-100, -100 + 185 * frac));
+  const top = PAYOUT * 100;
+  const pct = Math.min(top, Math.max(-100, -100 + (100 + top) * frac));
   return (order.invested * pct) / 100;
 }
 
-function makeOrderId() {
+function makeId() {
   const rand = Math.floor(Math.random() * 46656)
     .toString(36)
     .padStart(3, '0');
   return ('NZ-' + Date.now().toString(36).slice(-5) + rand).toUpperCase();
+}
+
+function freshAccounts() {
+  return {
+    DEMO: { balance: 50000, orders: [], transactions: [] },
+    REAL: { balance: 4250, orders: [], transactions: [] }
+  };
 }
 
 function loadSaved() {
@@ -41,8 +74,24 @@ function loadSaved() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const s = JSON.parse(raw);
-    if (typeof s.balance !== 'number' || !Array.isArray(s.orders)) return null;
-    return s;
+    if (!s || typeof s !== 'object') return null;
+    if (s.accountType !== 'DEMO' && s.accountType !== 'REAL') return null;
+    const a = s.accounts || {};
+    const valid = (x) =>
+      !!x &&
+      typeof x.balance === 'number' &&
+      Array.isArray(x.orders) &&
+      Array.isArray(x.transactions);
+    if (!valid(a.DEMO) || !valid(a.REAL)) return null;
+    return {
+      accountType: s.accountType,
+      accounts: {
+        DEMO: { balance: a.DEMO.balance, orders: a.DEMO.orders, transactions: a.DEMO.transactions },
+        REAL: { balance: a.REAL.balance, orders: a.REAL.orders, transactions: a.REAL.transactions }
+      },
+      favorites: Array.isArray(s.favorites) ? s.favorites : [],
+      selectedSymbol: typeof s.selectedSymbol === 'string' ? s.selectedSymbol : 'XAUUSD'
+    };
   } catch {
     return null;
   }
@@ -50,22 +99,19 @@ function loadSaved() {
 
 export function NzarProvider({ children }) {
   const [saved] = useState(loadSaved);
-  const [balance, setBalance] = useState(saved ? saved.balance : DEFAULT_BALANCE);
-  const [orders, setOrders] = useState(saved ? saved.orders : []);
-  const [transactions, setTransactions] = useState(saved ? saved.transactions || [] : []);
-  const [favorites, setFavorites] = useState(saved ? saved.favorites || [] : []);
-  const [selectedSymbol, setSelectedSymbol] = useState(
-    saved ? saved.selectedSymbol || 'XAUUSD' : 'XAUUSD'
-  );
+  const [accounts, setAccounts] = useState(() => (saved ? saved.accounts : freshAccounts()));
+  const [accountType, setAccountType] = useState(saved ? saved.accountType : 'DEMO');
+  const [favorites, setFavorites] = useState(saved ? saved.favorites : []);
+  const [selectedSymbol, setSelectedSymbol] = useState(saved ? saved.selectedSymbol : 'XAUUSD');
   const [activeTab, setActiveTab] = useState('trade');
   const [tick, setTick] = useState(0);
   const [toast, setToast] = useState(null);
 
-  const ordersRef = useRef(orders);
-  const balanceRef = useRef(balance);
+  const accountsRef = useRef(accounts);
+  const accountTypeRef = useRef(accountType);
   const toastTimer = useRef(null);
-  ordersRef.current = orders;
-  balanceRef.current = balance;
+  accountsRef.current = accounts;
+  accountTypeRef.current = accountType;
 
   const pushToast = useCallback((text, kind = 'info') => {
     setToast({ text, kind, id: Date.now() });
@@ -73,19 +119,19 @@ export function NzarProvider({ children }) {
     toastTimer.current = setTimeout(() => setToast(null), 2600);
   }, []);
 
-  const addTx = useCallback((tx) => {
-    setTransactions((prev) => [{ id: makeOrderId(), ...tx }, ...prev].slice(0, 100));
-  }, []);
-
-  // Persist everything to localStorage on every change.
+  // Persist both accounts under `nzar_demo_v2` on every change.
   useEffect(() => {
     try {
+      const trim = (a) => ({
+        balance: a.balance,
+        orders: a.orders.slice(0, MAX_ORDERS),
+        transactions: a.transactions.slice(0, MAX_TXS)
+      });
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
-          balance,
-          orders: orders.slice(0, 80),
-          transactions: transactions.slice(0, 100),
+          accountType,
+          accounts: { DEMO: trim(accounts.DEMO), REAL: trim(accounts.REAL) },
           favorites,
           selectedSymbol
         })
@@ -93,82 +139,103 @@ export function NzarProvider({ children }) {
     } catch {
       // storage unavailable — the app still works in-memory
     }
-  }, [balance, orders, transactions, favorites, selectedSymbol]);
+  }, [accounts, accountType, favorites, selectedSymbol]);
 
-  // Market engine + TP/SL watcher. Runs on every live tick.
+  // Market engine + auto TP/SL watcher. Runs on every live tick and settles
+  // ACTIVE orders of BOTH accounts (prices move globally); toasts fire only
+  // for trades that belong to the ACTIVE account.
   useEffect(() => {
     const unsub = subscribe(() => {
       setTick((t) => (t + 1) % 1000000);
-      const current = ordersRef.current;
-      if (!current.some((o) => o.status === 'ACTIVE')) return;
+      const prev = accountsRef.current;
+      if (!['DEMO', 'REAL'].some((k) => prev[k].orders.some((o) => o.status === 'ACTIVE'))) return;
 
-      let changed = false;
-      const closedTxs = [];
-      const next = current.map((o) => {
-        if (o.status !== 'ACTIVE') return o;
-        const price = getPrice(o.symbolId);
-        let hit = null;
-        if (o.dir === 'CALL') {
-          if (price >= o.tp) {
-            hit = { status: 'TP_HIT', close: o.tp, profit: o.invested * PAYOUT, credit: o.invested * (1 + PAYOUT) };
-          } else if (price <= o.sl) {
-            hit = { status: 'SL_HIT', close: o.sl, profit: -o.invested, credit: 0 };
-          }
-        } else {
-          if (price <= o.tp) {
-            hit = { status: 'TP_HIT', close: o.tp, profit: o.invested * PAYOUT, credit: o.invested * (1 + PAYOUT) };
-          } else if (price >= o.sl) {
-            hit = { status: 'SL_HIT', close: o.sl, profit: -o.invested, credit: 0 };
-          }
+      const next = {};
+      const hits = [];
+      let settled = 0;
+      ['DEMO', 'REAL'].forEach((key) => {
+        const acct = prev[key];
+        if (!acct.orders.some((o) => o.status === 'ACTIVE')) {
+          next[key] = acct;
+          return;
         }
-        if (!hit) return o;
-        changed = true;
-        closedTxs.push({
-          type: hit.status,
-          amount: hit.credit - o.invested,
-          note: `${o.label} ${o.dir} · ${hit.status === 'TP_HIT' ? 'TP hit' : 'SL hit'}`,
-          at: Date.now()
+        let bal = acct.balance;
+        const txs = [];
+        const orders = acct.orders.map((o) => {
+          if (o.status !== 'ACTIVE') return o;
+          const price = getPrice(o.symbolId);
+          let hit = null;
+          if (o.dir === 'CALL') {
+            if (price >= o.tp) hit = { status: 'TP_HIT', close: o.tp };
+            else if (price <= o.sl) hit = { status: 'SL_HIT', close: o.sl };
+          } else if (price <= o.tp) {
+            hit = { status: 'TP_HIT', close: o.tp };
+          } else if (price >= o.sl) {
+            hit = { status: 'SL_HIT', close: o.sl };
+          }
+          if (!hit) return o;
+          const tp = hit.status === 'TP_HIT';
+          const credit = tp ? o.invested * (1 + PAYOUT) : 0;
+          bal += credit;
+          settled += 1;
+          txs.push({
+            id: makeId(),
+            type: hit.status,
+            title: `${o.label} ${o.dir} · ${tp ? 'TP hit' : 'SL hit'}`,
+            amount: credit, // TP: total payout credited · SL: settled at ₹0
+            balanceAfter: bal,
+            at: Date.now(),
+            account: key
+          });
+          hits.push({ key, tp });
+          return {
+            ...o,
+            status: hit.status,
+            closePrice: hit.close,
+            closedAt: Date.now(),
+            profit: tp ? o.invested * PAYOUT : -o.invested,
+            credited: credit
+          };
         });
-        if (hit.credit > 0) setBalance((b) => b + hit.credit);
-        return {
-          ...o,
-          status: hit.status,
-          closePrice: hit.close,
-          closedAt: Date.now(),
-          profit: hit.profit,
-          credited: hit.credit
-        };
+        next[key] = txs.length
+          ? { balance: bal, orders, transactions: [...txs, ...acct.transactions].slice(0, MAX_TXS) }
+          : acct;
       });
 
-      if (changed) {
-        setOrders(next);
-        closedTxs.forEach(addTx);
-        const winAny = closedTxs.some((t) => t.type === 'TP_HIT');
+      if (settled) setAccounts(next);
+      const mine = hits.filter((h) => h.key === accountTypeRef.current);
+      if (mine.length) {
+        const anyTp = mine.some((h) => h.tp);
         pushToast(
-          winAny ? 'TP hit — profit credited to wallet' : 'SL hit — invested amount lost',
-          winAny ? 'win' : 'loss'
+          anyTp ? 'TP hit — payout credited to wallet' : 'SL hit — invested amount lost',
+          anyTp ? 'win' : 'loss'
         );
       }
     });
     return unsub;
-  }, [addTx, pushToast]);
+  }, [pushToast]);
 
   const placeOrder = useCallback(
     (symbolId, dir, amount) => {
+      const key = accountTypeRef.current;
       const sym = getSymbol(symbolId);
       const amt = Math.round(Number(amount) || 0);
-      if (amt < 10 || amt > 500) {
-        pushToast('Amount must be between \u20B910 and \u20B9500', 'warn');
-        return false;
+      if (amt < MIN_TRADE || amt > MAX_TRADE) {
+        pushToast(`Amount must be between \u20B9${MIN_TRADE} and \u20B9${MAX_TRADE}`, 'warn');
+        return null;
       }
-      if (balanceRef.current < amt) {
-        pushToast('Insufficient demo balance — deposit from Wallet', 'warn');
-        return false;
+      const acct = accountsRef.current[key];
+      if (acct.balance < amt) {
+        pushToast(
+          `Insufficient ${key === 'DEMO' ? 'demo' : 'real'} balance — top up from Wallet`,
+          'warn'
+        );
+        return null;
       }
       const price = getPrice(symbolId);
       const up = dir === 'CALL';
       const order = {
-        id: makeOrderId(),
+        id: makeId(),
         symbolId,
         label: sym.label,
         decimals: sym.decimals,
@@ -183,80 +250,125 @@ export function NzarProvider({ children }) {
         closePrice: null,
         closedAt: null,
         profit: 0,
-        credited: 0
+        credited: 0,
+        account: key
       };
-      setOrders((prev) => [order, ...prev].slice(0, 80));
-      setBalance((b) => b - amt);
-      addTx({ type: 'TRADE', amount: -amt, note: `${sym.label} ${order.dir} opened`, at: Date.now() });
-      pushToast(`${order.dir} · ${sym.label} · \u20B9${amt}`, 'info');
-      return true;
+      setAccounts((prev) => {
+        const a = prev[key];
+        const balanceAfter = a.balance - amt;
+        return {
+          ...prev,
+          [key]: {
+            balance: balanceAfter,
+            orders: [order, ...a.orders].slice(0, MAX_ORDERS),
+            transactions: [
+              {
+                id: makeId(),
+                type: 'TRADE',
+                title: `${sym.label} ${order.dir} · trade opened`,
+                amount: -amt,
+                balanceAfter,
+                at: Date.now(),
+                account: key
+              },
+              ...a.transactions
+            ].slice(0, MAX_TXS)
+          }
+        };
+      });
+      pushToast(`${order.dir} placed · ${sym.label} · \u20B9${amt}`, 'info');
+      return order;
     },
-    [addTx, pushToast]
-  );
-
-  const cashoutOrder = useCallback(
-    (orderId) => {
-      const o = ordersRef.current.find((x) => x.id === orderId);
-      if (!o || o.status !== 'ACTIVE') return;
-      const price = getPrice(o.symbolId);
-      const pnl = livePnl(o, price);
-      const credit = Math.max(0, o.invested + pnl);
-      setOrders((prev) =>
-        prev.map((x) =>
-          x.id === orderId
-            ? { ...x, status: 'CASHED_OUT', closePrice: price, closedAt: Date.now(), profit: pnl, credited: credit }
-            : x
-        )
-      );
-      setBalance((b) => b + credit);
-      addTx({ type: 'CASHOUT', amount: pnl, note: `${o.label} ${o.dir} cashed out`, at: Date.now() });
-      pushToast(
-        `${pnl >= 0 ? 'Cashed out +' : 'Cashed out -'}\u20B9${Math.abs(pnl).toFixed(2)}`,
-        pnl >= 0 ? 'win' : 'loss'
-      );
-    },
-    [addTx, pushToast]
+    [pushToast]
   );
 
   const deposit = useCallback(
-    (amount) => {
+    (accountKey, amount, method = 'UPI') => {
+      const key = accountKey === 'REAL' ? 'REAL' : 'DEMO';
       const amt = Math.round(Number(amount) || 0);
       if (amt < 1) {
         pushToast('Enter a valid amount', 'warn');
         return false;
       }
-      setBalance((b) => b + amt);
-      addTx({ type: 'DEPOSIT', amount: amt, note: 'Demo deposit', at: Date.now() });
-      pushToast(`\u20B9${amt.toLocaleString('en-IN')} demo funds added`, 'win');
+      setAccounts((prev) => {
+        const balanceAfter = prev[key].balance + amt;
+        return {
+          ...prev,
+          [key]: {
+            ...prev[key],
+            balance: balanceAfter,
+            transactions: [
+              {
+                id: makeId(),
+                type: 'DEPOSIT',
+                title: `Deposit via ${method}`,
+                amount: amt,
+                balanceAfter,
+                at: Date.now(),
+                account: key
+              },
+              ...prev[key].transactions
+            ].slice(0, MAX_TXS)
+          }
+        };
+      });
+      pushToast(
+        `\u20B9${amt.toLocaleString('en-IN')} added to ${key === 'DEMO' ? 'Demo' : 'Real'} account`,
+        'win'
+      );
       return true;
     },
-    [addTx, pushToast]
+    [pushToast]
   );
 
   const withdraw = useCallback(
-    (amount) => {
+    (accountKey, amount, method = 'Bank') => {
+      const key = accountKey === 'REAL' ? 'REAL' : 'DEMO';
       const amt = Math.round(Number(amount) || 0);
       if (amt < 1) {
         pushToast('Enter a valid amount', 'warn');
         return false;
       }
-      if (amt > balanceRef.current) {
-        pushToast('Insufficient balance', 'warn');
+      if (accountsRef.current[key].balance < amt) {
+        pushToast(`Insufficient ${key === 'DEMO' ? 'demo' : 'real'} balance`, 'warn');
         return false;
       }
-      setBalance((b) => b - amt);
-      addTx({ type: 'WITHDRAW', amount: -amt, note: 'Demo withdrawal', at: Date.now() });
-      pushToast(`\u20B9${amt.toLocaleString('en-IN')} withdrawn (demo)`, 'info');
+      setAccounts((prev) => {
+        const balanceAfter = prev[key].balance - amt;
+        return {
+          ...prev,
+          [key]: {
+            ...prev[key],
+            balance: balanceAfter,
+            transactions: [
+              {
+                id: makeId(),
+                type: 'WITHDRAW',
+                title: `Withdrawal via ${method}`,
+                amount: -amt,
+                balanceAfter,
+                at: Date.now(),
+                account: key
+              },
+              ...prev[key].transactions
+            ].slice(0, MAX_TXS)
+          }
+        };
+      });
+      pushToast(
+        `\u20B9${amt.toLocaleString('en-IN')} withdrawn from ${
+          key === 'DEMO' ? 'Demo' : 'Real'
+        } account`,
+        'info'
+      );
       return true;
     },
-    [addTx, pushToast]
+    [pushToast]
   );
 
   const resetAll = useCallback(() => {
-    setOrders([]);
-    setTransactions([]);
-    setBalance(DEFAULT_BALANCE);
-    pushToast('Demo data reset — wallet back to \u20B950,000', 'info');
+    setAccounts(freshAccounts());
+    pushToast('Demo data reset — both accounts restored', 'info');
   }, [pushToast]);
 
   const toggleFavorite = useCallback((symbolId) => {
@@ -265,33 +377,41 @@ export function NzarProvider({ children }) {
     );
   }, []);
 
+  const acct = accounts[accountType];
+
   const stats = useMemo(() => {
+    const orders = acct.orders;
     const wins = orders.filter((o) => o.status === 'TP_HIT').length;
     const losses = orders.filter((o) => o.status === 'SL_HIT').length;
-    const cashouts = orders.filter((o) => o.status === 'CASHED_OUT').length;
     const closed = orders.filter((o) => o.status !== 'ACTIVE');
     const net = closed.reduce((s, o) => s + o.profit, 0);
     const volume = orders.reduce((s, o) => s + o.invested, 0);
     const best = closed.length ? Math.max(...closed.map((o) => o.profit)) : 0;
-    const worst = closed.length ? Math.min(...closed.map((o) => o.profit)) : 0;
+    const winRate = wins + losses ? (wins / (wins + losses)) * 100 : 0;
+    let rank = 'Rookie';
+    if (closed.length >= 5 && winRate >= 60) rank = 'Gold';
+    else if (closed.length >= 5 && winRate >= 50) rank = 'Silver';
+    else if (closed.length >= 3) rank = 'Bronze';
     return {
       total: orders.length,
       closed: closed.length,
       wins,
       losses,
-      cashouts,
       net,
       volume,
       best,
-      worst,
-      winRate: wins + losses ? (wins / (wins + losses)) * 100 : 0
+      winRate,
+      rank
     };
-  }, [orders]);
+  }, [acct]);
 
   const value = {
-    balance,
-    orders,
-    transactions,
+    accountType,
+    setAccountType,
+    accounts,
+    balance: acct.balance,
+    orders: acct.orders,
+    transactions: acct.transactions,
     favorites,
     selectedSymbol,
     activeTab,
@@ -301,7 +421,6 @@ export function NzarProvider({ children }) {
     setActiveTab,
     selectSymbol: setSelectedSymbol,
     placeOrder,
-    cashoutOrder,
     deposit,
     withdraw,
     resetAll,
