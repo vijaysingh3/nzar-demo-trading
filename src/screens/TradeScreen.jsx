@@ -5,8 +5,7 @@ import {
   PAYOUT,
   SYMBOLS,
   fmt,
-  getSnapshot,
-  isCryptoSymbol
+  getSnapshot
 } from '../data/marketDataSource.js';
 import FloatableCandleChart from '../components/FloatableCandleChart.jsx';
 import Sheet from '../components/Sheet.jsx';
@@ -17,10 +16,10 @@ function badgeText(sym) {
   return sym.id === 'XAUUSD' ? 'Au' : sym.label.split('/')[0];
 }
 
-// asset feed badge: gold SIM (gold) · crypto LIVE (green) · crypto
-// RECONNECTING/CONNECTING SYNC (red) · crypto OFFLINE (red)
-function FeedBadge({ id, feedStatus }) {
-  if (!isCryptoSymbol(id)) {
+// asset feed badge: gold SIM fallback (gold) · LIVE (green) ·
+// RECONNECTING/CONNECTING SYNC (red) · OFFLINE (red)
+function FeedBadge({ feedStatus }) {
+  if (feedStatus === 'SIM') {
     return (
       <span className="flex items-center gap-1 rounded bg-gold/10 px-1 py-0.5 text-[8px] font-bold text-gold">
         <span className="live-dot h-1 w-1 rounded-full bg-gold" />
@@ -163,7 +162,7 @@ export default function TradeScreen() {
               <ChevronDown size={12} className="shrink-0 text-t3" />
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <FeedBadge id={sym.id} feedStatus={snap.feedStatus} />
+              <FeedBadge feedStatus={snap.feedStatus} />
               <span className="truncate text-[9.5px] text-t3">{sym.name}</span>
             </div>
           </div>
