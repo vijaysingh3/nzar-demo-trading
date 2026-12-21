@@ -135,7 +135,7 @@ export default function ProfileScreen() {
         </button>
 
         <p className="mt-4 text-center text-[10px] text-t3">
-          Nzar v1.1.0 · educational demo only
+          Nzar v1.1.3 · educational demo only
         </p>
       </div>
 
@@ -154,14 +154,18 @@ export default function ProfileScreen() {
               TP hit pays +{Math.round(PAYOUT * 100)}% profit, SL hit loses the invested amount
             </li>
             <li>
-              9 assets: XAU/USD gold plus 8 crypto pairs, {Math.round(PAYOUT * 100)}% payout
+              9 assets: XAU/USD gold (simulated feed) plus 8 crypto pairs (live Binance Spot
+              data), {Math.round(PAYOUT * 100)}% payout
             </li>
-            <li>Simulated live feed: 1 tick every 0.9s, a new candle every 6 ticks</li>
+            <li>
+              Gold ticks every 0.9s; crypto uses live Binance prices and freezes when offline
+            </li>
             <li>All data stays in your browser (localStorage)</li>
           </ul>
           <p className="rounded-xl border border-gold/25 bg-gold/5 p-3 text-[11px] text-gold">
-            Educational demo only. Prices are simulated random-walk data — not real market prices.
-            No real money is involved anywhere. Nothing here is financial advice.
+            Educational demo only. Gold prices are simulated random-walk data, not real market
+            prices. Crypto prices come from Binance's public market feed. No real money is
+            involved anywhere. Nothing here is financial advice.
           </p>
           <p className="text-[11px] text-t3">
             Built with React 18, Vite, Tailwind CSS, lucide-react and the HTML5 canvas.

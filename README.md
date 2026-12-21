@@ -2,13 +2,15 @@
 
 **Live demo:** https://vijaysingh3.github.io/nzar-demo-trading/
 
-Nzar is a mobile-first **demo flash-trading simulator**. It streams a simulated live
-price feed for gold (XAU/USD) and 8 crypto pairs, renders a fully interactive
-candlestick chart, and lets you place short CALL/PUT "flash trades" with virtual
-money — no real funds, no sign-up, everything stays in your browser.
+Nzar is a mobile-first **demo flash-trading simulator**. It streams a simulated
+live price feed for gold (XAU/USD) and live Binance Spot market data for 8 crypto
+pairs, renders a fully interactive candlestick chart, and lets you place short
+CALL/PUT "flash trades" with virtual money — no real funds, no sign-up,
+everything stays in your browser.
 
-> **Educational demo only.** Prices are simulated random-walk data, not real market
-> prices. Nothing in this app is financial advice.
+> **Educational demo only.** Gold prices are simulated random-walk data, not real
+> market prices. Crypto prices come from Binance's public market feed. Nothing in
+> this app is financial advice.
 
 ## Features
 
@@ -18,8 +20,10 @@ money — no real funds, no sign-up, everything stays in your browser.
 - **Dual accounts** — a fully independent Demo account (₹50,000) and Real account
   (₹4,250 — also simulated), switchable instantly from the Trade screen, with
   separate orders, stats and transaction ledgers per account.
-- **9 assets** — XAU/USD (gold) plus BTC, ETH, SOL, BNB, XRP, DOGE, ADA and AVAX
-  (all 85% payout) on a simulated feed: 1 tick every 0.9 s, a new candle every 6 ticks.
+- **9 assets** — XAU/USD (gold) on a simulated feed (1 tick every 0.9 s) plus
+  BTC, ETH, SOL, BNB, XRP, DOGE, ADA and AVAX on **live Binance Spot** data
+  (REST history + WebSocket stream), all with 85% payout. Crypto stays frozen at
+  the last real price when offline — no fake fallback.
 - **Custom canvas candlestick chart** — drag to pan, pinch or scroll to zoom
   (15–90 visible candles), right-side price axis with live gold price tag, dashed
   H/V grid with a bottom HH:mm time axis, one glowing entry dot per active trade
@@ -43,6 +47,7 @@ money — no real funds, no sign-up, everything stays in your browser.
 
 React 18 · Vite 5 · Tailwind CSS 3 · lucide-react · HTML5 Canvas
 (no chart library — the candlestick chart and sparklines are custom drawn)
+· Binance public market data (crypto)
 
 ## Run locally
 
@@ -70,7 +75,7 @@ it on Vercel instead.
     ├── App.jsx                  # phone frame + tab routing + toasts
     ├── main.jsx
     ├── index.css                # Tailwind + animations
-    ├── data/marketDataSource.js # simulated live feed engine (swappable)
+    ├── data/marketDataSource.js # hybrid feed: SIM gold + live Binance crypto
     ├── context/NzarContext.jsx  # dual accounts, localStorage, auto TP/SL engine
     ├── utils/format.js          # money/time helpers
     ├── components
@@ -86,9 +91,10 @@ it on Vercel instead.
         └── ProfileScreen.jsx  # user card, stats, menu, reset
 ```
 
-The whole app talks to the price feed only through `src/data/marketDataSource.js`,
-so the simulator can later be swapped for a real feed (e.g. a Binance WebSocket
-adapter) without touching any screen.
+The whole app talks to the price feed only through `src/data/marketDataSource.js`.
+Gold runs on the local simulator; the 8 crypto pairs use live Binance Spot data
+(public, keyless endpoints) with no fake fallback. Screens never touch the feed
+directly, so the source can be swapped without changing any screen.
 
 ## License
 
