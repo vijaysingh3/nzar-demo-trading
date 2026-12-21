@@ -6,7 +6,6 @@ import {
   TIMEFRAMES,
   fmt,
   getSnapshot,
-  isCryptoSymbol,
   setActiveStream,
   subscribe
 } from '../data/marketDataSource.js';
@@ -760,8 +759,8 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
         })}
       </div>
 
-      {/* crypto-only overlays: top-right feed badge when not LIVE */}
-      {isCryptoSymbol(symbolId) && snapNow.feedStatus !== 'LIVE' && (
+      {/* live-feed overlays: top-right feed badge when not LIVE/SIM */}
+      {snapNow.feedStatus !== 'LIVE' && snapNow.feedStatus !== 'SIM' && (
         <div
           className={`absolute right-2 top-2 z-20 rounded-full border px-2.5 py-1 text-[9.5px] font-extrabold ${
             snapNow.feedStatus === 'OFFLINE'
@@ -777,13 +776,13 @@ export default function FloatableCandleChart({ symbolId, orders = [], autoSelect
         </div>
       )}
 
-      {/* crypto-only: empty buffer → non-blocking centered message */}
-      {isCryptoSymbol(symbolId) && snapNow.candles.length < 2 && (
+      {/* empty buffer → non-blocking centered message */}
+      {snapNow.feedStatus !== 'SIM' && snapNow.candles.length < 2 && (
         <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
           <span className="rounded-xl border border-cardBorder bg-[#0B0F14]/90 px-3.5 py-2.5 text-[11.5px] font-semibold text-t3">
             {snapNow.feedStatus === 'OFFLINE'
               ? 'Please connect with internet'
-              : 'Loading live Binance candles...'}
+              : 'Loading live candles...'}
           </span>
         </div>
       )}
