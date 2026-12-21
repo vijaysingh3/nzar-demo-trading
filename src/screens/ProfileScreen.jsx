@@ -154,18 +154,20 @@ export default function ProfileScreen() {
               TP hit pays +{Math.round(PAYOUT * 100)}% profit, SL hit loses the invested amount
             </li>
             <li>
-              9 assets: XAU/USD gold (simulated feed) plus 8 crypto pairs (live Binance Spot
-              data), {Math.round(PAYOUT * 100)}% payout
+              9 assets: XAU/USD gold + BTC/USD (live FCS WebSocket) and 7 crypto pairs (live
+              Binance Spot data), {Math.round(PAYOUT * 100)}% payout
             </li>
             <li>
-              Gold ticks every 0.9s; crypto uses live Binance prices and freezes when offline
+              Gold falls back to a simulated feed if FCS is offline; Binance crypto freezes
+              when offline
             </li>
             <li>All data stays in your browser (localStorage)</li>
           </ul>
           <p className="rounded-xl border border-gold/25 bg-gold/5 p-3 text-[11px] text-gold">
-            Educational demo only. Gold prices are simulated random-walk data, not real market
-            prices. Crypto prices come from Binance's public market feed. No real money is
-            involved anywhere. Nothing here is financial advice.
+            Educational demo only. Gold and BTC/USD prices come from the FCS WebSocket feed
+            (gold uses a simulated fallback when FCS is offline). Other crypto prices come
+            from Binance's public market feed. No real money is involved anywhere. Nothing
+            here is financial advice.
           </p>
           <p className="text-[11px] text-t3">
             Built with React 18, Vite, Tailwind CSS, lucide-react and the HTML5 canvas.
