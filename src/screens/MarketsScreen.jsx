@@ -19,7 +19,7 @@ const CATS = [
 // purple/teal, BNB yellow, XRP blue, DOGE amber, ADA sky, AVAX red).
 const BADGE = {
   XAUUSD: '#F5B700',
-  BTCUSDT: '#F7931A',
+  BTCUSD: '#F7931A',
   ETHUSDT: '#627EEA',
   SOLUSDT: '#9945FF',
   BNBUSDT: '#F3BA2F',
@@ -181,7 +181,7 @@ export default function MarketsScreen() {
           );
         })}
         <p className="px-4 py-4 text-center text-[10px] leading-relaxed text-t3">
-          Hybrid feed · Live Binance Spot (8 Crypto) · Simulated Gold (XAU/USD)
+          Live feed · Gold & BTC/USD via FCS WebSocket · 7 Crypto via Binance Spot
         </p>
       </div>
     </div>
