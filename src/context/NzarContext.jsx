@@ -91,14 +91,28 @@ function loadSaved() {
       Array.isArray(x.orders) &&
       Array.isArray(x.transactions);
     if (!valid(a.DEMO) || !valid(a.REAL)) return null;
+    // purana BTCUSDT symbol ab BTCUSD hai — saved orders/favorites migrate karo
+    const fixSym = (x) => (x === 'BTCUSDT' ? 'BTCUSD' : x);
+    const fixOrders = (orders) =>
+      orders.map((o) =>
+        o && o.symbolId === 'BTCUSDT' ? { ...o, symbolId: 'BTCUSD', label: 'BTC/USD' } : o
+      );
     return {
       accountType: s.accountType,
       accounts: {
-        DEMO: { balance: a.DEMO.balance, orders: a.DEMO.orders, transactions: a.DEMO.transactions },
-        REAL: { balance: a.REAL.balance, orders: a.REAL.orders, transactions: a.REAL.transactions }
+        DEMO: {
+          balance: a.DEMO.balance,
+          orders: fixOrders(a.DEMO.orders),
+          transactions: a.DEMO.transactions
+        },
+        REAL: {
+          balance: a.REAL.balance,
+          orders: fixOrders(a.REAL.orders),
+          transactions: a.REAL.transactions
+        }
       },
-      favorites: Array.isArray(s.favorites) ? s.favorites : [],
-      selectedSymbol: typeof s.selectedSymbol === 'string' ? s.selectedSymbol : 'XAUUSD'
+      favorites: Array.isArray(s.favorites) ? s.favorites.map(fixSym) : [],
+      selectedSymbol: typeof s.selectedSymbol === 'string' ? fixSym(s.selectedSymbol) : 'XAUUSD'
     };
   } catch {
     return null;
